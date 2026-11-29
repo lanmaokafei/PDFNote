@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use std::{path::Path, time::Duration};
 
-pub const SCHEMA_VERSION: u32 = 20;
+pub const SCHEMA_VERSION: u32 = 21;
 const INIT_SQL: &str = include_str!("../../migrations/001_init.sql");
 const DOCUMENT_PROGRESS_SQL: &str = include_str!("../../migrations/002_document_progress.sql");
 const COLLABORATION_SQL: &str = include_str!("../../migrations/003_collaboration.sql");
@@ -22,6 +22,7 @@ const REVIEW_REVERT_SQL: &str = include_str!("../../migrations/017_review_revert
 const PAGE_INDEX_SQL: &str = include_str!("../../migrations/018_page_index.sql");
 const PAGE_INDEX_SOURCE_SQL: &str = include_str!("../../migrations/019_page_index_source.sql");
 const NOTEBOOK_PAGE_INDEX_SQL: &str = include_str!("../../migrations/020_notebook_page_index.sql");
+const BOARD_LAYOUT_SQL: &str = include_str!("../../migrations/021_board_layout.sql");
 
 pub fn open(path: &Path) -> Result<Connection, String> {
     let connection = Connection::open(path).map_err(|error| error.to_string())?;
@@ -62,7 +63,7 @@ pub fn migrate(connection: &Connection) -> Result<(), String> {
             "数据库 schema 版本 {version} 高于当前应用支持的版本 {SCHEMA_VERSION}"
         ));
     }
-    let migrations: [(&str, u32); 20] = [
+    let migrations: [(&str, u32); 21] = [
         (INIT_SQL, 1),
         (DOCUMENT_PROGRESS_SQL, 2),
         (COLLABORATION_SQL, 3),
@@ -83,6 +84,7 @@ pub fn migrate(connection: &Connection) -> Result<(), String> {
         (PAGE_INDEX_SQL, 18),
         (PAGE_INDEX_SOURCE_SQL, 19),
         (NOTEBOOK_PAGE_INDEX_SQL, 20),
+        (BOARD_LAYOUT_SQL, 21),
     ];
     for (sql, target_version) in migrations {
         if target_version > version {

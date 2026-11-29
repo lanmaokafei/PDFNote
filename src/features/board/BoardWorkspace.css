@@ -736,3 +736,29 @@
   color: #4f6353;
   background: #f5f9f2;
 }
+
+
+/* 列内拖拽排序（0.77）：插入位置提示线 */
+.board-card.is-drop-before {
+  position: relative;
+}
+
+.board-card.is-drop-before::before {
+  content: '';
+  position: absolute;
+  top: -7px;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background: #6f9a67;
+  box-shadow: 0 0 0 2px rgba(111, 154, 103, .16);
+}
+
+.board-drop-end {
+  height: 2px;
+  margin: 6px 6px 0;
+  border-radius: 2px;
+  background: #6f9a67;
+  box-shadow: 0 0 0 2px rgba(111, 154, 103, .16);
+}

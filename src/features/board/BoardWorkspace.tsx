@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Boxes, FileText, Pencil, RefreshCw, RotateCcw, Search, Tags, Trash2 } from 'lucide-react'
 import type { Card, Document } from '../../domain/card'
 import { takeBoardFilter } from './pendingFilter'
+import { listBoardPositions, saveBoardPositions } from '../../services/pdfnote'
 import { pushUndo } from '../undo/undoStack'
 import {
   isTauriRuntime,
@@ -27,9 +28,11 @@ import {
   filterCards,
   formatDue,
   groupCards,
+  insertPosition,
   stateBucket,
   sortColumns,
   tagsAfterDrop,
+  type ColumnPositions,
   type BoardSort,
   type BoardFilters,
   type GroupMode,
@@ -124,6 +127,9 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
   }, [])
 
   const [dragging, setDragging] = useState<{ card: Card; columnId: string } | null>(null)
+  // 列内手动顺序：columnKey -> cardId -> position；首次进入时从库里读。
+  const [positions, setPositions] = useState<Record<string, ColumnPositions>>({})
+  const [dropHint, setDropHint] = useState<{ columnId: string; beforeId: string | null } | null>(null)
   // dragover/drop 与 dragstart 是不同事件批次，靠 state 判断可能拿到上一帧的 null；
   // 用 ref 同步记录起点，避免第一次拖拽被忽略。
   const dragRef = useRef<{ card: Card; columnId: string } | null>(null)
@@ -301,6 +307,16 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
     return [...merged].sort((left, right) => left.localeCompare(right, 'zh-CN'))
   }, [cards, tags])
 
+  useEffect(() => {
+    void listBoardPositions().then((rows) => {
+      setPositions((current) => {
+        const next = { ...current }
+        for (const row of rows) next[row.columnKey] = { ...(next[row.columnKey] ?? {}), [row.cardId]: row.position }
+        return next
+      })
+    }).catch(() => undefined)
+  }, [])
+
   const filtered = useMemo(() => filterCards(cards, filters, now), [cards, filters, now])
   const columns = useMemo(
     () => sortColumns(
@@ -311,8 +327,9 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
         tags: groupMode === 'tag' ? allTags : [],
       }),
       sort,
+      positions,
     ),
-    [allTags, documents, filtered, groupMode, sort, subMode],
+    [allTags, documents, filtered, groupMode, positions, sort, subMode],
   )
 
   const stats = useMemo(() => {
@@ -368,23 +385,39 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
     onOpenMindmap()
   }
 
-  async function applyTags(card: Card, next: string[], targetLabel: string) {
+  async function applyTags(
+    card: Card,
+    next: string[],
+    targetLabel: string,
+    placement?: { columnId: string; position: number; previous: number },
+  ) {
     setBusyCardId(card.id)
     const previous = [...card.tags]
+    const applyPosition = async (value: number) => {
+      if (!placement) return
+      setPositions((current) => ({
+        ...current,
+        [placement.columnId]: { ...(current[placement.columnId] ?? {}), [card.id]: value },
+      }))
+      await saveBoardPositions([{ columnKey: placement.columnId, cardId: card.id, position: value }])
+    }
     try {
       const updated = await setCardTags(card.id, next)
       setCards((current) => current.map((item) => (item.id === card.id ? updated : item)))
+      if (placement) await applyPosition(placement.position)
       // 标签是一次 set_card_tags 写库（原子替换），撤销就是把这组标签再写回去。
       pushUndo({
-        label: '调整标签',
+        label: placement ? '移动卡片并调整顺序' : '调整标签',
         undo: async () => {
           const back = await setCardTags(card.id, previous)
           setCards((current) => current.map((item) => (item.id === card.id ? back : item)))
+          if (placement) await applyPosition(placement.previous)
           onCardsChanged()
         },
         redo: async () => {
           const again = await setCardTags(card.id, next)
           setCards((current) => current.map((item) => (item.id === card.id ? again : item)))
+          if (placement) await applyPosition(placement.position)
           onCardsChanged()
         },
       })
@@ -397,13 +430,46 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
     }
   }
 
-  function handleDrop(targetColumnId: string, targetLabel: string) {
+  function columnById(id: string) {
+    return columns.find((column) => column.id === id)
+  }
+
+  /** 同列换位：写入新位置，并登记一步可撤销。 */
+  function reorderInColumn(card: Card, columnId: string, beforeId: string | null) {
+    const column = columnById(columnId)
+    const ordered = (column?.cards ?? []).filter((item) => item.id !== card.id)
+    const nextPosition = insertPosition(ordered, positions[columnId], beforeId)
+    const previousPosition = positions[columnId]?.[card.id] ?? card.sort_order
+    const apply = (value: number) => {
+      setPositions((current) => ({
+        ...current,
+        [columnId]: { ...(current[columnId] ?? {}), [card.id]: value },
+      }))
+      void saveBoardPositions([{ columnKey: columnId, cardId: card.id, position: value }]).catch(() => undefined)
+    }
+    apply(nextPosition)
+    pushUndo({
+      label: '调整卡片顺序',
+      undo: async () => apply(previousPosition),
+      redo: async () => apply(nextPosition),
+    })
+  }
+
+  function handleDrop(targetColumnId: string, targetLabel: string, beforeId: string | null = null) {
     setDropTarget(null)
+    setDropHint(null)
     const active = dragRef.current
     // 有些环境（含自动化拖拽）不会补发 dragend，这里主动收尾，避免卡片一直半透明。
     dragRef.current = null
     setDragging(null)
     if (!active) return
+
+    // 同列：只调整顺序，不动标签（非手动模式没有顺序语义，直接忽略）。
+    if (active.columnId === targetColumnId) {
+      if (sort === 'manual') reorderInColumn(active.card, targetColumnId, beforeId)
+      return
+    }
+
     const next = tagsAfterDrop(active.card, active.columnId, targetColumnId)
     if (!next) {
       setNotice('「未分组」是自动收纳列，不能拖进去')
@@ -411,7 +477,18 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
     }
     const before = [...active.card.tags].sort((left, right) => left.localeCompare(right, 'zh-CN'))
     if (next.join('\u0000') === before.join('\u0000')) return
-    void applyTags(active.card, next, targetLabel)
+
+    let placement: { columnId: string; position: number; previous: number } | undefined
+    if (sort === 'manual') {
+      const column = columnById(targetColumnId)
+      const ordered = (column?.cards ?? []).filter((item) => item.id !== active.card.id)
+      placement = {
+        columnId: targetColumnId,
+        position: insertPosition(ordered, positions[targetColumnId], beforeId),
+        previous: positions[targetColumnId]?.[active.card.id] ?? active.card.sort_order,
+      }
+    }
+    void applyTags(active.card, next, targetLabel, placement)
   }
 
   const canDrag = groupMode === 'tag' && !busyCardId
@@ -626,7 +703,9 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
               return (
                 <article
                   key={card.id}
-                  className={`board-card${dragging?.card.id === card.id ? ' is-dragging' : ''}`}
+                  className={`board-card${dragging?.card.id === card.id ? ' is-dragging' : ''}${
+                    dropHint?.columnId === column.id && dropHint.beforeId === card.id ? ' is-drop-before' : ''
+                  }`}
                   data-card-id={card.id}
                   data-card-tags={card.tags.join(',')}
                   draggable={canDrag}
@@ -639,6 +718,31 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
                     setDragging(origin)
                     event.dataTransfer.effectAllowed = 'move'
                     event.dataTransfer.setData('text/plain', card.id)
+                  }}
+                  onDragOver={(event) => {
+                    if (!canDrag || !dragRef.current || sort !== 'manual') return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    event.dataTransfer.dropEffect = 'move'
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const after = event.clientY > rect.top + rect.height / 2
+                    const list = column.cards
+                    const index = list.findIndex((item) => item.id === card.id)
+                    const beforeId = after ? (list[index + 1]?.id ?? null) : card.id
+                    setDropHint({ columnId: column.id, beforeId })
+                    if (dropTarget !== column.id) setDropTarget(column.id)
+                  }}
+                  onDrop={(event) => {
+                    if (!canDrag || !dragRef.current) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    // 直接按落点算插入位：dragover 的 state 可能与 drop 同一批事件，读 dropHint 会拿到旧值。
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const after = event.clientY > rect.top + rect.height / 2
+                    const list = column.cards
+                    const index = list.findIndex((item) => item.id === card.id)
+                    const beforeId = after ? (list[index + 1]?.id ?? null) : card.id
+                    handleDrop(column.id, column.label, sort === 'manual' ? beforeId : null)
                   }}
                   onDragEnd={() => {
                     dragRef.current = null
@@ -701,11 +805,14 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
                   event.preventDefault()
                   event.dataTransfer.dropEffect = 'move'
                   if (dropTarget !== column.id) setDropTarget(column.id)
+                  if (sort === 'manual' && dropHint?.columnId !== column.id) {
+                    setDropHint({ columnId: column.id, beforeId: null })
+                  }
                 }}
                 onDrop={(event) => {
                   if (!canDrag || !dragRef.current) return
                   event.preventDefault()
-                  handleDrop(column.id, column.label)
+                  handleDrop(column.id, column.label, dropHint?.columnId === column.id ? dropHint.beforeId : null)
                 }}
               >
                 <header>
@@ -732,6 +839,9 @@ export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspace
                         )
                       })
                     : column.cards.slice(0, budget).map(renderCard)}
+                  {dropHint?.columnId === column.id && dropHint.beforeId === null && (
+                    <div className="board-drop-end" aria-hidden="true" />
+                  )}
                 </div>
                 {column.cards.length > limit && (
                   <button

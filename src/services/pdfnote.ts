@@ -727,3 +727,24 @@ export async function pageIndexStats(): Promise<PageIndexStats> {
   if (!isTauriRuntime()) return { documents: 0, pages: 0, ocrPages: 0, notebooks: 0, notebookPages: 0 }
   return invoke('page_index_stats')
 }
+
+
+export interface BoardPositionInput {
+  columnKey: string
+  cardId: string
+  position: number
+}
+
+export interface BoardPosition extends BoardPositionInput {
+  position: number
+}
+
+export async function listBoardPositions(): Promise<BoardPosition[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_board_positions')
+}
+
+export async function saveBoardPositions(entries: BoardPositionInput[]): Promise<number> {
+  if (!isTauriRuntime()) return 0
+  return invoke('save_board_positions', { entries })
+}

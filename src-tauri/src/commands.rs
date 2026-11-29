@@ -1,6 +1,7 @@
 use rusqlite::Connection;
 use crate::{
     ai,
+    board,
     page_index,
     pdf, anki, backup, book, canvas_layers, canvases, cards, documents, models, notebooks, reading,
     review, state::AppState, update,
@@ -942,6 +943,19 @@ pub fn list_notebook_page_index(
     notebook_id: String,
 ) -> Result<Vec<page_index::NotebookPageIndexState>, String> {
     page_index::list_notebook_pages(&state, &notebook_id)
+}
+
+#[tauri::command]
+pub fn list_board_positions(state: State<'_, AppState>) -> Result<Vec<board::BoardPosition>, String> {
+    board::list(&state)
+}
+
+#[tauri::command]
+pub fn save_board_positions(
+    state: State<'_, AppState>,
+    entries: Vec<board::BoardPositionInput>,
+) -> Result<u32, String> {
+    board::save(&state, entries)
 }
 
 #[tauri::command]

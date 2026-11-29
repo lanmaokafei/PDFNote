@@ -259,10 +259,21 @@ export const BOARD_SORTS: Array<{ value: BoardSort; label: string }> = [
   { value: 'title', label: '标题' },
 ]
 
-export function sortBoardCards(cards: readonly Card[], sort: BoardSort): Card[] {
+/** 列内手动位置：缺省时退回大纲 sort_order，保证旧数据仍有稳定顺序。 */
+export type ColumnPositions = Record<string, number>
+
+export function sortBoardCards(
+  cards: readonly Card[],
+  sort: BoardSort,
+  positions?: ColumnPositions,
+): Card[] {
   const list = [...cards]
   if (sort === 'manual') {
-    return list.sort((left, right) => left.sort_order - right.sort_order || left.created_at.localeCompare(right.created_at))
+    return list.sort((left, right) => {
+      const leftPos = positions?.[left.id] ?? left.sort_order
+      const rightPos = positions?.[right.id] ?? right.sort_order
+      return leftPos - rightPos || left.created_at.localeCompare(right.created_at)
+    })
   }
   if (sort === 'updated') {
     return list.sort((left, right) => right.updated_at.localeCompare(left.updated_at))
@@ -274,10 +285,48 @@ export function sortBoardCards(cards: readonly Card[], sort: BoardSort): Card[] 
 }
 
 /** 分组后统一排序：列与二级分组都要过一遍，否则只看列内顺序会漏掉二级组。 */
-export function sortColumns(columns: readonly BoardColumn[], sort: BoardSort): BoardColumn[] {
-  return columns.map((column) => ({
-    ...column,
-    cards: sortBoardCards(column.cards, sort),
-    subgroups: column.subgroups.map((group) => ({ ...group, cards: sortBoardCards(group.cards, sort) })),
-  }))
+export function sortColumns(
+  columns: readonly BoardColumn[],
+  sort: BoardSort,
+  positionsByColumn?: Record<string, ColumnPositions>,
+): BoardColumn[] {
+  return columns.map((column) => {
+    const positions = positionsByColumn?.[column.id]
+    return {
+      ...column,
+      cards: sortBoardCards(column.cards, sort, positions),
+      subgroups: column.subgroups.map((group) => ({
+        ...group,
+        cards: sortBoardCards(group.cards, sort, positions),
+      })),
+    }
+  })
+}
+
+/**
+ * 两卡之间取中点；两端则按 1000 的间距外扩。
+ * 位置是浮点，反复插入几乎不会触发整列重排。
+ */
+export function positionBetween(previous: number | null, next: number | null): number {
+  if (previous === null && next === null) return 1000
+  if (previous === null) return (next as number) - 1000
+  if (next === null) return previous + 1000
+  return (previous + next) / 2
+}
+
+/**
+ * 计算插入位置：按当前列顺序（已排除拖动的卡）找前后的有效位置。
+ * 返回的新位置直接写库；调用方负责把它并进本地 positions。
+ */
+export function insertPosition(
+  orderedCards: readonly Card[],
+  positions: ColumnPositions | undefined,
+  beforeCardId: string | null,
+): number {
+  const effective = (card: Card, index: number) => positions?.[card.id] ?? (card.sort_order || index + 1)
+  const index = beforeCardId ? orderedCards.findIndex((card) => card.id === beforeCardId) : orderedCards.length
+  const at = index < 0 ? orderedCards.length : index
+  const previous = at > 0 ? effective(orderedCards[at - 1], at - 1) : null
+  const next = at < orderedCards.length ? effective(orderedCards[at], at) : null
+  return positionBetween(previous, next)
 }

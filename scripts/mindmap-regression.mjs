@@ -296,6 +296,20 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
     list_page_notes: (args) => noteState.filter((note) => note.document_id === args?.documentId),
     // 0.36.0 手写本：内存里维护 notebooks / layers / notebook_inks。
     list_notebooks: () => notebookState.map((item) => ({ ...item })),
+    list_board_positions: () => window.__boardPositions ?? [],
+    save_board_positions: (args) => {
+      const entries = args?.entries ?? []
+      window.__boardPositionSaves = window.__boardPositionSaves ?? []
+      window.__boardPositionSaves.push(entries)
+      const current = window.__boardPositions ?? []
+      for (const entry of entries) {
+        const index = current.findIndex((item) => item.columnKey === entry.columnKey && item.cardId === entry.cardId)
+        if (index >= 0) current[index] = entry
+        else current.push(entry)
+      }
+      window.__boardPositions = current
+      return entries.length
+    },
     create_notebook: (args) => {
       const input = args?.input ?? {}
       const timestamp = '2026-11-08T00:00:00.000Z'
@@ -2816,6 +2830,58 @@ if (process.env.STEP === 'toc-ocr') {
 
   await browser.close()
   console.log(JSON.stringify({ problems, step: 'toc-ocr', defaultPage, ocrText, ocrPreview, skeleton }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
+// STEP=board-order：卡片盒同列拖拽排序（manual）+ ⌘Z。
+if (process.env.STEP === 'board-order') {
+  await page.locator('.app-segment', { hasText: '卡片盒' }).click()
+  await page.waitForSelector('.board-columns', { timeout: 10000 })
+  await page.waitForTimeout(400)
+
+  const readColumn = (columnId) => page.evaluate((id) => [...document.querySelectorAll(`.board-column[data-column-id="${id}"] .board-card`)]
+    .map((card) => card.dataset.cardId), columnId)
+
+  const before = await readColumn('心内')
+  if (before.length < 2) problems.push(`心内列卡片不足，无法测排序：${before.length}`)
+  else {
+    const [firstId, secondId] = before
+    await page.evaluate(({ firstId, secondId }) => {
+      const first = document.querySelector(`.board-card[data-card-id="${firstId}"]`)
+      const second = document.querySelector(`.board-card[data-card-id="${secondId}"]`)
+      if (!first || !second) return
+      const data = new DataTransfer()
+      second.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: data }))
+      const rect = first.getBoundingClientRect()
+      const clientY = rect.top + rect.height * 0.25
+      first.dispatchEvent(new DragEvent('dragover', {
+        bubbles: true, cancelable: true, dataTransfer: data, clientY,
+      }))
+      first.dispatchEvent(new DragEvent('drop', {
+        bubbles: true, cancelable: true, dataTransfer: data, clientY,
+      }))
+    }, { firstId, secondId })
+    await page.waitForTimeout(700)
+
+    const after = await readColumn('心内')
+    if (after[0] !== secondId) problems.push(`拖到首张上方后顺序不对：${after.join(',')}`)
+
+    const saves = await page.evaluate(() => window.__boardPositionSaves ?? [])
+    const saved = saves.at(-1)?.[0]
+    if (!saved) problems.push('排序没有写入后端')
+    else if (saved.columnKey !== '心内' || saved.cardId !== secondId) {
+      problems.push(`排序写入参数不对：${JSON.stringify(saved)}`)
+    }
+
+    await page.locator('body').click({ position: { x: 5, y: 5 } })
+    await page.keyboard.press('Meta+z')
+    await page.waitForTimeout(600)
+    const undone = await readColumn('心内')
+    if (undone[0] !== firstId) problems.push(`撤销后顺序没有还原：${undone.join(',')}`)
+  }
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'board-order' }, null, 2))
   process.exit(problems.length ? 1 : 0)
 }
 

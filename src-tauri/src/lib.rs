@@ -1,6 +1,7 @@
 mod ai;
 mod anki;
 mod backup;
+mod board;
 mod book;
 mod canvas_layers;
 mod canvases;
@@ -87,6 +88,8 @@ pub fn run() {
             commands::save_page_index,
             commands::list_page_index_pages,
             commands::page_index_stats,
+            commands::list_board_positions,
+            commands::save_board_positions,
             commands::save_notebook_page_index,
             commands::list_notebook_page_index,
             commands::save_notebook_pdf,

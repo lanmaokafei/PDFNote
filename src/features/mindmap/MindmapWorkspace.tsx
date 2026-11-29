@@ -2567,6 +2567,25 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
                   <button type="button" data-testid="outline-batch-down" onClick={() => runBatchOutline('down')} disabled={busy}>↓ 下移</button>
                   <button type="button" data-testid="outline-batch-indent" onClick={() => runBatchOutline('indent')} disabled={busy}>→ 缩进</button>
                   <button type="button" data-testid="outline-batch-outdent" onClick={() => runBatchOutline('outdent')} disabled={busy}>← 提升</button>
+                  {canvases.some((canvas) => canvas.id !== canvasId) && (
+                    <select
+                      className="mindmap-batch-canvas"
+                      data-testid="outline-batch-canvas"
+                      value=""
+                      disabled={busy}
+                      aria-label="把选中卡片移到其它画布"
+                      onChange={(event) => {
+                        const target = event.target.value
+                        event.target.value = ''
+                        if (target) performCanvasMove([...selectedIds], target)
+                      }}
+                    >
+                      <option value="">移到画布…</option>
+                      {canvases.filter((canvas) => canvas.id !== canvasId).map((canvas) => (
+                        <option key={canvas.id} value={canvas.id}>{canvas.name}</option>
+                      ))}
+                    </select>
+                  )}
                   <button type="button" className="is-danger" data-testid="outline-batch-delete" onClick={() => runBatchOutline('delete')} disabled={busy}>移入回收站</button>
                   <button type="button" onClick={() => setSelectedIds(new Set())}>取消选择</button>
                 </div>

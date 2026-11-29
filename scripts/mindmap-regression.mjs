@@ -2978,6 +2978,46 @@ if (process.env.STEP === 'outline-canvas') {
   process.exit(problems.length ? 1 : 0)
 }
 
+// STEP=outline-batch-canvas：批量工具栏把选中行移到其它画布。
+if (process.env.STEP === 'outline-batch-canvas') {
+  await page.locator('.document-card').first().click()
+  await page.waitForSelector('.pdf-annotation-layer', { timeout: 30000 })
+  await page.waitForTimeout(1000)
+  await page.getByRole('button', { name: /大纲/ }).first().click()
+  await page.waitForSelector('.mindmap-outline-row', { timeout: 15000 })
+  await page.waitForTimeout(400)
+  const before = await page.locator('[data-testid="canvas-select"]').first().inputValue()
+
+  const boxes = page.locator('[data-testid="outline-select"]')
+  await boxes.nth(1).click()
+  await boxes.nth(2).click({ modifiers: ['Shift'] })
+  await page.waitForTimeout(300)
+
+  const picker = page.locator('[data-testid="outline-batch-canvas"]')
+  if (await picker.count() === 0) problems.push('批量工具栏没有「移到画布」下拉')
+  else await picker.selectOption('book-canvas-b')
+  await page.waitForTimeout(1600)
+
+  const after = await page.evaluate(() => ({
+    selected: document.querySelector('[data-testid="canvas-select"]')?.value ?? '',
+    notice: document.querySelector('.mindmap-notice')?.textContent ?? '',
+    move: window.__canvasMove ?? null,
+  }))
+  if (after.selected !== 'book-canvas-b') problems.push(`批量移动后没有切到目标画布：${after.selected}`)
+  if (!after.notice.includes('移到')) problems.push(`批量移动缺少提示：${after.notice}`)
+  if (!after.move || after.move.cardIds.length !== 2) problems.push(`批量移动的卡片数不对：${JSON.stringify(after.move)}`)
+
+  await page.locator('body').click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(1400)
+  const undone = await page.locator('[data-testid="canvas-select"]').first().inputValue()
+  if (undone !== before) problems.push(`批量移动撤销后没有回到原画布：${undone}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'outline-batch-canvas', before, after, undone }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=outline-load：超过 200 行时滚动自动追加。
 if (process.env.STEP === 'outline-load') {
   await page.locator('.document-card').first().click()

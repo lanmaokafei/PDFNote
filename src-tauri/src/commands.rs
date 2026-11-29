@@ -654,6 +654,48 @@ pub struct GlobalHit {
 /// 没上 FTS：本地数据量在几千条量级，LIKE + LIMIT 足够快；
 /// 关键是**排除回收站**——卡片回收站与文档回收站都要排掉，否则搜出来点不开。
 #[tauri::command]
+/// 相关性打分：标题命中权重最高，其次是正文出现次数与出现位置。
+/// 没有上 BM25，先覆盖「标题 > 标签 > 正文」这层最容易被感知的差异。
+fn match_score(title: &str, body: &str, needle: &str) -> f64 {
+    let needle_lower = needle.to_lowercase();
+    let title_lower = title.to_lowercase();
+    let mut score = if title_lower == needle_lower {
+        120.0
+    } else if title_lower.starts_with(&needle_lower) {
+        90.0
+    } else if title_lower.contains(&needle_lower) {
+        70.0
+    } else {
+        0.0
+    };
+    let body_lower = body.to_lowercase();
+    let count = body_lower.matches(&needle_lower).count().min(6) as f64;
+    score += count * 8.0;
+    if let Some(position) = body_lower.find(&needle_lower) {
+        score += (24.0 - position.min(24) as f64) * 0.5;
+    }
+    score
+}
+
+fn hit_score(hit: &GlobalHit, needle: &str) -> f64 {
+    match hit.kind.as_str() {
+        "card" => match_score(&hit.title, &hit.snippet, needle),
+        "page" => match_score(&hit.title, &hit.snippet, needle),
+        "tag" => match_score(hit.title.trim_start_matches('#'), "", needle),
+        _ => match_score(&hit.title, "", needle),
+    }
+}
+
+fn kind_rank(kind: &str) -> u8 {
+    match kind {
+        "card" => 0,
+        "page" => 1,
+        "document" => 2,
+        "tag" => 3,
+        _ => 4,
+    }
+}
+
 pub fn search_global(
     connection: &Connection,
     query: &str,
@@ -860,6 +902,18 @@ pub fn search_global(
     for row in rows.flatten() {
         hits.push(row);
     }
+
+    // 组内按相关性排序（组顺序仍按 卡片 → 页面 → 文档 → 标签 → 笔记本）。
+    hits.sort_by(|a, b| {
+        kind_rank(&a.kind)
+            .cmp(&kind_rank(&b.kind))
+            .then(
+                hit_score(b, needle)
+                    .partial_cmp(&hit_score(a, needle))
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(a.title.cmp(&b.title))
+    });
 
     Ok(hits)
 }
@@ -1593,4 +1647,28 @@ pub fn save_recall_note(
     input: reading::SaveRecallNoteInput,
 ) -> Result<reading::ReadingState, String> {
     reading::save_recall_note(&state, &input.document_id, &input.note)
+}
+
+
+#[cfg(test)]
+mod search_score_tests {
+    use super::match_score;
+
+    #[test]
+    fn title_hits_outrank_body_hits() {
+        let exact = match_score("熵", "", "熵");
+        let prefix = match_score("熵增定律", "", "熵");
+        let contains = match_score("什么是熵增", "", "熵");
+        let body = match_score("热力学第二定律", "熵是不确定性的度量", "熵");
+        assert!(exact > prefix, "{exact} <= {prefix}");
+        assert!(prefix > contains, "{prefix} <= {contains}");
+        assert!(contains > body, "{contains} <= {body}");
+    }
+
+    #[test]
+    fn repeated_body_hits_raise_score() {
+        let once = match_score("标题", "熵", "熵");
+        let many = match_score("标题", "熵 熵 熵 熵", "熵");
+        assert!(many > once, "{many} <= {once}");
+    }
 }

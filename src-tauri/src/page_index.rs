@@ -248,6 +248,33 @@ mod tests {
     }
 
     #[test]
+    fn search_orders_title_hits_before_body_hits() {
+        let (_directory, state) = test_state();
+        {
+            let database = state.db().unwrap();
+            database
+                .execute(
+                    "INSERT INTO cards (id, question, excerpt, due, created_at, updated_at)
+                     VALUES ('body-hit', '热力学第二定律', '熵是不确定性的度量', '2026-01-01', 'now', 'now')",
+                    [],
+                )
+                .unwrap();
+            database
+                .execute(
+                    "INSERT INTO cards (id, question, excerpt, due, created_at, updated_at)
+                     VALUES ('title-hit', '什么是熵', '系统混乱程度', '2026-01-01', 'now', 'now')",
+                    [],
+                )
+                .unwrap();
+        }
+        let database = state.db().unwrap();
+        let hits = crate::commands::search_global(&database, "熵", 10).unwrap();
+        let cards: Vec<_> = hits.iter().filter(|hit| hit.kind == "card").collect();
+        assert_eq!(cards.len(), 2, "两张卡都应命中：{cards:?}");
+        assert_eq!(cards[0].id, "title-hit", "标题命中要排在正文命中前");
+    }
+
+    #[test]
     fn saves_and_lists_pages_idempotently() {
         let (_directory, state) = test_state();
         let saved = save(&state, "doc-1", vec![

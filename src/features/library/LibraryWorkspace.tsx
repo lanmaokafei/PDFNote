@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { pushUndo } from '../undo/undoStack'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
@@ -17,6 +17,7 @@ import {
 import type { BootstrapStatus, Document } from '../../domain/card'
 import { ContextMenu } from '../../ui/ContextMenu'
 import { SearchIndexDialog } from './SearchIndexDialog'
+import { getIndexJobState, subscribeIndexJob } from './indexJob'
 import { useContextMenu } from '../../ui/contextMenuCore'
 import {
   deleteDocument,
@@ -82,6 +83,7 @@ export function LibraryWorkspace({ onOpenDocument, onChanged, focusSearchToken =
   const [notice, setNotice] = useState('')
   const [query, setQuery] = useState('')
   const [indexOpen, setIndexOpen] = useState(false)
+  const indexJob = useSyncExternalStore(subscribeIndexJob, getIndexJobState)
   const [deleteTarget, setDeleteTarget] = useState<Document | null>(null)
   // 默认移入回收站；勾「保留卡片」才是永久解除文档（卡片留下）。
   const [keepCards, setKeepCards] = useState(false)
@@ -126,6 +128,21 @@ export function LibraryWorkspace({ onOpenDocument, onChanged, focusSearchToken =
   useEffect(() => {
     if (focusSearchToken > 0) searchRef.current?.focus()
   }, [focusSearchToken])
+
+  // 索引任务在后台跑完：即使弹窗关着也给一句提示。
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        summary?: { documents: number; textPages: number; ocrPages: number }
+        notebookSummary?: { notebooks: number; pages: number }
+      }>).detail
+      if (!detail?.summary) return
+      const books = detail.notebookSummary?.pages ?? 0
+      setNotice(`搜索索引完成：${detail.summary.documents} 本文档、${detail.summary.textPages + detail.summary.ocrPages} 页${books ? `，手写本 ${books} 页` : ''}`)
+    }
+    window.addEventListener('pdfnote:index-job-finished', handler)
+    return () => window.removeEventListener('pdfnote:index-job-finished', handler)
+  }, [])
 
   useEffect(() => {
     if (!notice) return
@@ -388,7 +405,7 @@ export function LibraryWorkspace({ onOpenDocument, onChanged, focusSearchToken =
           />
         </label>
         <button type="button" className="library-quiet" onClick={() => setIndexOpen(true)} data-testid="search-index-open">
-          <Database size={14} /> 搜索索引
+          <Database size={14} /> 搜索索引{indexJob.status === 'running' ? ' · 进行中' : ''}
         </button>
         <button type="button" className="library-quiet" onClick={openTrash} data-testid="library-trash">
           <Trash2 size={14} /> 回收站

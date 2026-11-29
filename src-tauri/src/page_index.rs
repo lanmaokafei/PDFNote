@@ -180,6 +180,39 @@ mod tests {
     }
 
     #[test]
+    fn deleting_document_or_notebook_clears_index() {
+        let (_directory, state) = test_state();
+        {
+            let database = state.db().unwrap();
+            database
+                .execute(
+                    "INSERT INTO documents (id, title, stored_path, content_hash, created_at, updated_at)
+                     VALUES ('d1', '待删文档', '/tmp/none.pdf', 'hash-del', 'now', 'now')",
+                    [],
+                )
+                .unwrap();
+            database
+                .execute(
+                    "INSERT INTO notebooks (id, title, paper, created_at, updated_at)
+                     VALUES ('nb1', '待删本子', 'grid', 'now', 'now')",
+                    [],
+                )
+                .unwrap();
+        }
+        save(&state, "d1", vec![PageIndexInput { page: 1, text: "旧页文本".into(), source: None }]).unwrap();
+        save_notebook(&state, "nb1", vec![NotebookPageIndexInput {
+            page: 1,
+            text: "旧笔迹文本".into(),
+            signature: "1:now".into(),
+        }]).unwrap();
+
+        crate::documents::delete_document(&state, "d1".into(), false).unwrap();
+        assert!(list_pages(&state, "d1").unwrap().is_empty(), "删文档要清页索引");
+        crate::notebooks::delete_notebook(&state, "nb1".into()).unwrap();
+        assert!(list_notebook_pages(&state, "nb1").unwrap().is_empty(), "删本子要清笔迹索引");
+    }
+
+    #[test]
     fn notebook_pages_are_indexed_and_searchable() {
         let (_directory, state) = test_state();
         {

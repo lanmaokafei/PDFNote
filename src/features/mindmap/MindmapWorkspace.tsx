@@ -1746,18 +1746,11 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     return [...result]
   }, [cardsById])
 
-  /** 拖到画布 chip：连同子树整块搬走，一次事务；成功后自动切画布并登记撤销。 */
-  const handleOutlineCanvasDrop = useCallback((targetId: string) => {
-    const dragId = outlineDragRef.current
-    if (!dragId) return
-    const ids = selectedIds.has(dragId) && selectedIds.size > 1 ? [...selectedIds] : [dragId]
-    outlineDragRef.current = null
-    setOutlineDrag(null)
-    setOutlineDrop(null)
-    setOutlineCanvasDrop(null)
+  /** 跨画布移动（拖拽与右键菜单共用）：子树整块搬、切画布、登记撤销。 */
+  const performCanvasMove = useCallback((rootIds: string[], targetId: string) => {
     void runTask(async () => {
       const sourceId = canvasId
-      const subtree = collectSubtree(ids)
+      const subtree = collectSubtree(rootIds)
       // 移动前的精确快照：坐标、父子、顺序都记下来，撤销要原样还回去。
       const sourceSnapshot = subtree.map((id) => {
         const card = cardsById[id]
@@ -1772,7 +1765,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
         }
       })
 
-      const moved = await moveCardsToCanvas(ids, targetId)
+      const moved = await moveCardsToCanvas(rootIds, targetId)
       setSelectedIds(new Set())
       await loadCards()
       // 目标画布的实际落位由后端算出，重做时按它还原。
@@ -1815,7 +1808,19 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
         },
       })
     })
-  }, [canvasId, canvases, cardsById, collectSubtree, loadCards, positions, runTask, selectCanvas, selectedIds])
+  }, [canvasId, canvases, cardsById, collectSubtree, loadCards, positions, runTask, selectCanvas])
+
+  /** 拖到画布 chip：把拖起的行（多选时整组）搬过去。 */
+  const handleOutlineCanvasDrop = useCallback((targetId: string) => {
+    const dragId = outlineDragRef.current
+    if (!dragId) return
+    const ids = selectedIds.has(dragId) && selectedIds.size > 1 ? [...selectedIds] : [dragId]
+    outlineDragRef.current = null
+    setOutlineDrag(null)
+    setOutlineDrop(null)
+    setOutlineCanvasDrop(null)
+    performCanvasMove(ids, targetId)
+  }, [performCanvasMove, selectedIds])
 
   const handleOutlineDrop = useCallback((event: React.DragEvent<HTMLDivElement>, card: Card) => {
     event.preventDefault()
@@ -2107,6 +2112,16 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
         { id: 'delete', label: '移到回收站', icon: Trash2, danger: true, disabled: busy, onSelect: () => setConfirmation({ kind: 'delete', id: cardId }) },
       ] },
     ]
+    const otherCanvases = canvases.filter((canvas) => canvas.id !== canvasId)
+    if (otherCanvases.length > 0) {
+      sections.push({ id: 'canvas', title: '移到画布', items: otherCanvases.map((canvas) => ({
+        id: `canvas-${canvas.id}`,
+        label: canvas.name,
+        icon: LayoutGrid,
+        disabled: busy,
+        onSelect: () => performCanvasMove([cardId], canvas.id),
+      })) })
+    }
     if (options.includeWorkspace) {
       sections.push({ id: 'workspace', title: '工作区', items: [
         { id: 'outline', label: '切换到大纲', icon: ListTree, onSelect: () => setViewMode('outline') },

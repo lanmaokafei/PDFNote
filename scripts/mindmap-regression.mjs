@@ -3152,6 +3152,72 @@ if (process.env.STEP === 'global-search') {
   process.exit(problems.length ? 1 : 0)
 }
 
+// STEP=index-job-bg：关闭索引弹窗后任务继续，完成后有提示、重开能看到结果。
+if (process.env.STEP === 'index-job-bg') {
+  await page.waitForSelector('[data-testid="search-index-open"]', { timeout: 15000 })
+  await page.locator('[data-testid="search-index-open"]').click()
+  await page.waitForSelector('[data-testid="search-index-dialog"]', { timeout: 5000 })
+  await page.evaluate(() => { window.__tocOcrLines = [{ text: '后台索引文字' }] })
+  await page.locator('[data-testid="search-index-start"]').click()
+  await page.waitForTimeout(400)
+  await page.locator('[data-testid="search-index-close"]').click()
+  await page.waitForTimeout(300)
+  if (await page.locator('[data-testid="search-index-dialog"]').count() !== 0) problems.push('关闭后弹窗仍在')
+
+  // 任务应继续跑：按钮出现「进行中」，随后自行结束
+  const sawRunning = await page.locator('[data-testid="search-index-open"]').innerText()
+  if (!sawRunning.includes('进行中') && !sawRunning.includes('搜索索引')) problems.push(`按钮文案异常：${sawRunning}`)
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-testid="search-index-open"]')
+    return button && !button.textContent.includes('进行中')
+  }, null, { timeout: 60000 })
+  await page.waitForTimeout(500)
+  const notice = await page.evaluate(() => document.body.textContent?.includes('搜索索引完成') ?? false)
+  if (!notice) problems.push('后台索引完成后没有提示')
+
+  await page.locator('[data-testid="search-index-open"]').click()
+  await page.waitForSelector('[data-testid="search-index-dialog"]', { timeout: 5000 })
+  const summary = await page.locator('[data-testid="search-index-summary"]').innerText()
+  if (!summary.includes('索引完成')) problems.push(`重开弹窗看不到结果：${summary}`)
+  await page.locator('[data-testid="search-index-close"]').click()
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'index-job-bg', sawRunning, summary }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
+// STEP=canvas-menu：右键「移到画布」。
+if (process.env.STEP === 'canvas-menu') {
+  await page.locator('.document-card').first().click()
+  await page.waitForSelector('.pdf-annotation-layer', { timeout: 30000 })
+  await page.waitForTimeout(1200)
+  const before = await page.locator('[data-testid="canvas-select"]').first().inputValue()
+
+  await page.locator('.mindmap-node').first().click({ button: 'right' })
+  await page.waitForSelector('.context-menu', { timeout: 5000 })
+  const canvasItem = page.locator('.context-menu-item', { hasText: '本书脑图 B' }).first()
+  if (await canvasItem.count() === 0) problems.push('右键菜单里没有「移到画布」选项')
+  else await canvasItem.click()
+  await page.waitForTimeout(1600)
+
+  const after = await page.evaluate(() => ({
+    selected: document.querySelector('[data-testid="canvas-select"]')?.value ?? '',
+    notice: document.querySelector('.mindmap-notice')?.textContent ?? '',
+  }))
+  if (after.selected !== 'book-canvas-b') problems.push(`右键移动后没有切到目标画布：${after.selected}`)
+  if (!after.notice.includes('移到')) problems.push(`右键移动缺少提示：${after.notice}`)
+
+  await page.locator('body').click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(1400)
+  const undone = await page.locator('[data-testid="canvas-select"]').first().inputValue()
+  if (undone !== before) problems.push(`右键移动撤销后没有回到原画布：${undone}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'canvas-menu', before, after, undone }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=notebook-index：手写本 OCR 建索引，并从搜索跳回那一页。
 if (process.env.STEP === 'notebook-index') {
   await page.locator('.app-segment', { hasText: '笔记本' }).click()

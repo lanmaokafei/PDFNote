@@ -125,6 +125,10 @@ pub fn delete_notebook(state: &AppState, id: String) -> Result<(), String> {
             params![id],
         )
         .map_err(|error| error.to_string())?;
+    // 手写本页索引无外键，删本子时一起清。
+    transaction
+        .execute("DELETE FROM notebook_page_index WHERE notebook_id = ?1", params![id])
+        .map_err(|error| error.to_string())?;
     transaction
         .execute("DELETE FROM notebooks WHERE id = ?1", params![id])
         .map_err(|error| error.to_string())?;

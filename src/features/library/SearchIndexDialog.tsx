@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Database, X } from 'lucide-react'
 import { listDocuments, listNotebooks, pageIndexStats, type PageIndexStats } from '../../services/pdfnote'
 import type { Document, Notebook } from '../../domain/card'
-import { buildLibraryIndex, type LibraryIndexProgress, type LibraryIndexSummary } from './libraryIndex'
-import { indexNotebooks, type NotebookIndexProgress, type NotebookIndexSummary } from '../notebook/notebookIndex'
+import {
+  cancelIndexJob,
+  getIndexJobState,
+  startIndexJob,
+  subscribeIndexJob,
+} from './indexJob'
 import './SearchIndexDialog.css'
 
 interface SearchIndexDialogProps {
@@ -19,13 +23,13 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
   const [notebooks, setNotebooks] = useState<Notebook[]>([])
   const [stats, setStats] = useState<PageIndexStats | null>(null)
   const [withOcr, setWithOcr] = useState(true)
-  const [running, setRunning] = useState(false)
-  const [progress, setProgress] = useState<LibraryIndexProgress | null>(null)
-  const [summary, setSummary] = useState<LibraryIndexSummary | null>(null)
-  const [notebookSummary, setNotebookSummary] = useState<NotebookIndexSummary | null>(null)
-  const [notebookProgress, setNotebookProgress] = useState<NotebookIndexProgress | null>(null)
   const [error, setError] = useState('')
-  const controllerRef = useRef<AbortController | null>(null)
+  const job = useSyncExternalStore(subscribeIndexJob, getIndexJobState)
+  const running = job.status === 'running'
+  const progress = job.progress
+  const notebookProgress = job.notebookProgress
+  const summary = job.summary
+  const notebookSummary = job.notebookSummary
 
   useEffect(() => {
     void (async () => {
@@ -38,40 +42,18 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
         setError(reason instanceof Error ? reason.message : String(reason))
       }
     })()
-    return () => controllerRef.current?.abort()
   }, [])
 
-  async function start() {
-    if (running) return
-    const controller = new AbortController()
-    controllerRef.current = controller
-    setRunning(true)
-    setSummary(null)
-    setNotebookSummary(null)
-    setNotebookProgress(null)
-    setError('')
-    try {
-      const result = await buildLibraryIndex(documents, {
-        ocr: withOcr,
-        signal: controller.signal,
-        onProgress: setProgress,
-      })
-      setSummary(result)
-      // 手写本只有 OCR 才能索引：笔迹本身没有文字。
-      if (withOcr && !result.cancelled && notebooks.length > 0) {
-        const bookResult = await indexNotebooks(notebooks, {
-          signal: controller.signal,
-          onProgress: setNotebookProgress,
-        })
-        setNotebookSummary(bookResult)
-      }
-      setStats(await pageIndexStats())
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason))
-    } finally {
-      setRunning(false)
-      controllerRef.current = null
+  useEffect(() => {
+    if (job.status === 'done' || job.status === 'cancelled') {
+      void pageIndexStats().then(setStats).catch(() => undefined)
     }
+  }, [job.status])
+
+  function start() {
+    if (running) return
+    setError('')
+    void startIndexJob({ withOcr })
   }
 
   const percent = progress && progress.total > 0
@@ -88,7 +70,7 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
             <small>SEARCH INDEX</small>
             <h2><Database size={17} strokeWidth={1.8} /> 全库搜索索引</h2>
           </div>
-          <button type="button" onClick={() => { controllerRef.current?.abort(); onClose() }} aria-label="关闭" data-testid="search-index-close">
+          <button type="button" onClick={onClose} aria-label="关闭" data-testid="search-index-close">
             <X size={15} />
           </button>
         </header>
@@ -96,6 +78,7 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
         <p className="index-intro">
           跨库搜索的「页面」结果来自每页正文。文档首次打开时会自动抽文本层；这里可以一次把整库补全，
           勾选 OCR 后还会识别没有文本的扫描页（逐页运行 Apple Vision，速度较慢）。
+          关闭这个窗口不会中断任务，重新打开可以继续看进度。
         </p>
 
         <div className="index-stats">
@@ -147,7 +130,7 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
 
         {summary && (
           <div className="index-summary" data-testid="search-index-summary">
-            <strong>{summary.cancelled ? '已取消' : '索引完成'}</strong>
+            <strong>{job.status === 'cancelled' || summary.cancelled ? '已取消' : '索引完成'}</strong>
             <p>
               补了 {summary.documents} 本文档：文本层 {summary.textPages} 页、OCR {summary.ocrPages} 页
               {summary.skipped > 0 ? `、跳过 ${summary.skipped} 页` : ''}。
@@ -166,12 +149,12 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
           </div>
         )}
 
-        {error && <p className="index-error" role="alert">{error}</p>}
+        {(error || job.error) && <p className="index-error" role="alert">{error || job.error}</p>}
 
         <footer>
           <span className="index-foot-hint">索引是可重建的派生数据，恢复备份后会重新建立。</span>
           {running ? (
-            <button type="button" onClick={() => controllerRef.current?.abort()} data-testid="search-index-cancel">
+            <button type="button" onClick={cancelIndexJob} data-testid="search-index-cancel">
               取消
             </button>
           ) : (

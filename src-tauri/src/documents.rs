@@ -273,6 +273,13 @@ pub fn verify_document(state: &AppState, id: String) -> Result<Document, String>
             )
             .map_err(|error| error.to_string())?;
     }
+    // 文件内容变了：旧页文本不再可信，清掉等下次打开重建。
+    if status == "mismatch" {
+        let database = state.db()?;
+        database
+            .execute("DELETE FROM page_index WHERE document_id = ?1", params![id])
+            .map_err(|error| error.to_string())?;
+    }
     let database = state.db()?;
     get_document_by_id(&database, &id)?.ok_or_else(|| "文档不存在".into())
 }
@@ -439,6 +446,10 @@ pub fn delete_document(state: &AppState, id: String, keep_cards: bool) -> Result
                 .execute("DELETE FROM cards WHERE document_id = ?1", params![id])
                 .map_err(|error| error.to_string())?;
         }
+        // 页索引是派生数据但无外键：文档删掉后必须显式清理，否则会一直占空间。
+        transaction
+            .execute("DELETE FROM page_index WHERE document_id = ?1", params![id])
+            .map_err(|error| error.to_string())?;
         transaction
             .execute("DELETE FROM documents WHERE id = ?1", params![id])
             .map_err(|error| error.to_string())?;

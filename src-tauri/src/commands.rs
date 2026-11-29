@@ -773,6 +773,7 @@ pub fn search_global(
              JOIN documents d ON d.id = p.document_id
              WHERE p.text LIKE ?1 ESCAPE '\\'
                AND d.id NOT IN (SELECT document_id FROM document_trash)
+               AND d.file_status = 'ready'
              ORDER BY d.updated_at DESC, p.page ASC LIMIT ?2",
         )
         .map_err(|error| error.to_string())?;

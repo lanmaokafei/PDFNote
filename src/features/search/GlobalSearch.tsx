@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, FileSearch, FileText, Hash, NotebookPen, Search } from 'lucide-react'
+import { BookOpen, FileSearch, FileText, Hash, History, NotebookPen, Search, X } from 'lucide-react'
 import { globalSearch, isTauriRuntime, type GlobalHit } from '../../services/pdfnote'
 import { requestCardSelection } from '../mindmap/pendingSelection'
 import { requestBoardFilter } from '../board/pendingFilter'
+import { clearSearchHistory, pushSearchHistory, readSearchHistory } from './searchHistory'
 import './GlobalSearch.css'
 
 interface GlobalSearchProps {
@@ -40,6 +41,7 @@ export function GlobalSearch({ open, onClose, onGoTo }: GlobalSearchProps) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [active, setActive] = useState(0)
+  const [history, setHistory] = useState<string[]>([])
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -48,6 +50,7 @@ export function GlobalSearch({ open, onClose, onGoTo }: GlobalSearchProps) {
     setHits([])
     setError('')
     setActive(0)
+    setHistory(readSearchHistory())
     window.setTimeout(() => inputRef.current?.focus(), 30)
   }, [open])
 
@@ -107,6 +110,8 @@ export function GlobalSearch({ open, onClose, onGoTo }: GlobalSearchProps) {
   }, [hits])
 
   const openHit = useCallback((hit: GlobalHit) => {
+    const keyword = query.trim()
+    if (keyword) setHistory(pushSearchHistory(keyword))
     onClose()
     if (hit.kind === 'tag') {
       requestBoardFilter(hit.id)
@@ -144,7 +149,7 @@ export function GlobalSearch({ open, onClose, onGoTo }: GlobalSearchProps) {
     window.setTimeout(() => {
       window.dispatchEvent(new CustomEvent('pdfnote:select-card', { detail: { cardId: hit.id } }))
     }, 240)
-  }, [onClose, onGoTo])
+  }, [onClose, onGoTo, query])
 
   if (!open) return null
 
@@ -191,6 +196,31 @@ export function GlobalSearch({ open, onClose, onGoTo }: GlobalSearchProps) {
         </div>
 
         <div className="global-search-body" data-testid="global-search-results">
+          {!query.trim() && history.length > 0 && (
+            <div className="global-search-history" data-testid="search-history">
+              <h3>
+                <History size={12} strokeWidth={2} /> 最近搜索
+                <button
+                  type="button"
+                  data-testid="search-history-clear"
+                  onClick={() => { clearSearchHistory(); setHistory([]) }}
+                >
+                  <X size={11} /> 清空
+                </button>
+              </h3>
+              {history.map((keyword) => (
+                <button
+                  key={keyword}
+                  type="button"
+                  className="global-search-history-item"
+                  data-testid="search-history-item"
+                  onClick={() => { setQuery(keyword); inputRef.current?.focus() }}
+                >
+                  {keyword}
+                </button>
+              ))}
+            </div>
+          )}
           {!query.trim() && (
             <p className="global-search-hint">
               一次搜五处：卡片、页内全文、文档标题、标签、笔记本标题。页内全文在文档首次打开后自动建立索引；回收站里的内容不会被搜出来。

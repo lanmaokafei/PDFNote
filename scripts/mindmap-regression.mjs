@@ -3324,6 +3324,54 @@ if (process.env.STEP === 'canvas-menu') {
   process.exit(problems.length ? 1 : 0)
 }
 
+// STEP=search-history：最近搜索的保存、回填、去重与清空。
+if (process.env.STEP === 'search-history') {
+  await page.waitForSelector('.app-shell', { timeout: 15000 })
+  await page.waitForTimeout(500)
+
+  const openPalette = async () => {
+    await page.keyboard.press('Meta+k')
+    await page.waitForSelector('[data-testid="global-search"]', { timeout: 5000 })
+  }
+
+  await openPalette()
+  await page.locator('[data-testid="global-search-input"]').fill('能量工厂')
+  await page.waitForSelector('[data-testid="global-search-item"][data-kind="page"]', { timeout: 5000 })
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(600)
+
+  await openPalette()
+  await page.waitForSelector('[data-testid="search-history"]', { timeout: 5000 })
+  const first = await page.locator('[data-testid="search-history-item"]').first().innerText()
+  if (first !== '能量工厂') problems.push(`历史首条不对：${first}`)
+
+  // 点历史回填并重新出结果
+  await page.locator('[data-testid="search-history-item"]').first().click()
+  await page.waitForTimeout(500)
+  const filled = await page.locator('[data-testid="global-search-input"]').inputValue()
+  if (filled !== '能量工厂') problems.push(`历史回填失败：${filled}`)
+  await page.waitForSelector('[data-testid="global-search-item"]', { timeout: 5000 })
+
+  // 同词重复搜索只保留一条
+  await page.locator('[data-testid="global-search-input"]').fill('能量工厂')
+  await page.waitForTimeout(400)
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(600)
+  await openPalette()
+  const count = await page.locator('[data-testid="search-history-item"]', { hasText: '能量工厂' }).count()
+  if (count !== 1) problems.push(`同一关键词应只有一条历史，实际 ${count}`)
+
+  await page.locator('[data-testid="search-history-clear"]').click()
+  await page.waitForTimeout(300)
+  if (await page.locator('[data-testid="search-history"]').count() !== 0) problems.push('清空后历史仍在')
+  const stored = await page.evaluate(() => window.localStorage.getItem('pdfnote.search.history'))
+  if (stored && stored !== '[]') problems.push(`localStorage 未清空：${stored}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'search-history', first, filled, count }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=notebook-index：手写本 OCR 建索引，并从搜索跳回那一页。
 if (process.env.STEP === 'notebook-index') {
   await page.locator('.app-segment', { hasText: '笔记本' }).click()

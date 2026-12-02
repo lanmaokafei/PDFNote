@@ -1265,3 +1265,24 @@ html[data-theme="dark"] .index-error {
   border-color: #57342c;
   background: #2a1d19;
 }
+
+/* 最近搜索（0.78） */
+html[data-theme="dark"] .global-search-history {
+  border-color: var(--dk-line);
+}
+
+html[data-theme="dark"] .global-search-history h3,
+html[data-theme="dark"] .global-search-history h3 button {
+  color: var(--dk-muted);
+}
+
+html[data-theme="dark"] .global-search-history-item {
+  color: var(--dk-text-soft);
+  border-color: var(--dk-line);
+  background: var(--dk-surface-2);
+}
+
+html[data-theme="dark"] .global-search-history-item:hover {
+  border-color: #4a5f4a;
+  background: #26332a;
+}

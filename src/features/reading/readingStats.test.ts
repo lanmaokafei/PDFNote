@@ -3,7 +3,10 @@ import {
   booksToGoal,
   formatReadingClock,
   localDayKey,
+  normalizeYearlyBookGoal,
+  readYearlyBookGoal,
   readingGoalPercent,
+  saveYearlyBookGoal,
   topReadingBooks,
   yearStartKey,
 } from './readingStats'
@@ -39,10 +42,31 @@ describe('阅读目标', () => {
     expect(readingGoalPercent(30, 0)).toBe(50)
   })
 
-  it('年度目标 12 本，已读超了就是 0', () => {
+  it('年度目标默认 12 本，已读超了就是 0', () => {
     expect(booksToGoal(0)).toBe(12)
     expect(booksToGoal(9)).toBe(3)
     expect(booksToGoal(20)).toBe(0)
+  })
+
+  it('年度目标可以自定义，按自定义值算还差几本', () => {
+    expect(booksToGoal(0, 20)).toBe(20)
+    expect(booksToGoal(9, 20)).toBe(11)
+    expect(booksToGoal(25, 20)).toBe(0)
+  })
+
+  it('目标值取整并夹在 1–100，非法值回到默认 12', () => {
+    expect(normalizeYearlyBookGoal(7.6)).toBe(8)
+    expect(normalizeYearlyBookGoal(0)).toBe(1)
+    expect(normalizeYearlyBookGoal(-3)).toBe(1)
+    expect(normalizeYearlyBookGoal(150)).toBe(100)
+    expect(normalizeYearlyBookGoal(Number.NaN)).toBe(12)
+    expect(normalizeYearlyBookGoal(Number.POSITIVE_INFINITY)).toBe(12)
+  })
+
+  it('没有本地存储时读默认值，保存返回夹紧后的值', () => {
+    expect(readYearlyBookGoal()).toBe(12)
+    expect(saveYearlyBookGoal(30)).toBe(30)
+    expect(saveYearlyBookGoal(0)).toBe(1)
   })
 })
 

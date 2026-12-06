@@ -43,6 +43,18 @@ notebook_inks(id, notebook_id, page, layer_id, bbox_x/y/width/height, style_json
 - `notebook_inks.layer_id` 外键 `ON DELETE CASCADE`：删图层即删该层墨迹。
 - 备份与合并语义见 [数据目录、备份格式与恢复](data-and-backup.md#手写笔记本与图层schema-v10)。
 
+## 导出 PDF 与可搜索文字层（0.79）
+
+- 整本 PDF：A4、每页一张 JPEG（`renderNotebookPdfPages` 用 Canvas 重绘，隐藏图层不出现）。
+- 默认勾选「PDF 带可搜索文字层」：导出时逐页跑 Apple Vision（`recognize_page_lines`），
+  把每行文字与归一化行盒一起传给 `save_notebook_pdf`，Rust 写成 **渲染模式 3（不可见）** 的文本对象。
+- 字体用 Type0 + `Identity-H`，不嵌入中文字体——文字不画出来，缺字不影响观感；
+  另写一份 ToUnicode，把 UTF-16 码元映射回 Unicode。PDFKit 实测 `document.string` 可读到
+  「能量工厂」，`findString` 命中 1 次、搜不存在的词 0 次，Preview 的搜索走同一条链路。
+- 文本按 OCR 行盒定位，行内用 `Tz` 压到行宽；坐标夹在 0–1，空白行不写。
+- 关掉选项就只导出图片；单页 OCR 失败不阻断导出，通知里会报「N 页文字识别失败」。
+- 选项存 `pdfnote.notebook.pdfTextLayer`（默认开）；页数多时逐页识别会明显变慢，进度显示在导出弹窗底部。
+
 ## 性能取舍
 
 - 每页一个 SVG，`viewBox` 固定为虚拟尺寸，坐标换算不依赖 DOM 测量；只有当前落笔的页面会随指针移动重渲染。
@@ -52,7 +64,8 @@ notebook_inks(id, notebook_id, page, layer_id, bbox_x/y/width/height, style_json
 ## 已知边界
 
 - 没有撤销 / 重做，也没有套索、形状、荧光笔、压感。
-- 不能导出 PDF / 图片；不能把笔记本页面插入 PDF 或脑图。
+- 文本层依赖 Apple Vision：字迹潦草时识别不全，导出的文字层只覆盖识别到的行；文字不可见，位置按 OCR 行盒估算，可能比笔迹略偏。
+- 不能把笔记本页面插入 PDF 或脑图。
 - 图层不能跨本子共享，也不能把墨迹从一层移到另一层。
 - `canvas` / `mindmap` 两种 scope 已在表结构里预留，但本期没有对应 UI。
 
@@ -63,6 +76,6 @@ npm run dev -- --host 127.0.0.1
 STEP=notebook SHOT=1 node scripts/mindmap-regression.mjs
 ```
 
-覆盖：新建本子 → 初始 4 页 → 画第一笔（落库 1 条）→ 新建图层后第二笔写进新层 → 隐藏该层笔迹减少、恢复显示 → 橡皮半径滑杆拖到最大（56px）擦掉第一层笔迹（剩 1 条）→ 切网格纸样并写回 → 滚到底自动加页（4 → 6）→ 返回书架 → 二次确认删除后书架为空。
+覆盖：新建本子 → 初始 4 页 → 画第一笔（落库 1 条）→ 新建图层后第二笔写进新层 → 隐藏该层笔迹减少、恢复显示 → 橡皮半径滑杆拖到最大（56px）擦掉第一层笔迹（剩 1 条）→ 切网格纸样并写回 → 滚到底自动加页（4 → 6）→ 导出整本 PDF（每页带 1 行文字层）→ 返回书架 → 二次确认删除后书架为空。
 
 Rust 单测（`notebooks::tests`，6 项）：建本自动带图层、墨迹往返与删层级联、最后一层不可删、删本清理图层与墨迹、图层改名/显隐/锁定与长度校验、墨迹拒绝跨本图层与非法页码。

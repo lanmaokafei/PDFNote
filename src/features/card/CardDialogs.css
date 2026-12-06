@@ -381,6 +381,43 @@
   cursor: default;
 }
 
+/* 出题数量：一行小控件，改完点「重新出题」才重新请求模型。 */
+.card-ai-count {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border: 1px solid #e8eee4;
+  border-radius: 9px;
+  background: #f8fbf5;
+}
+
+.card-ai-count label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #4c5c4f;
+  font-size: 11px;
+}
+
+.card-ai-count input {
+  width: 54px;
+  padding: 4px 6px;
+  border: 1px solid #dbe5d8;
+  border-radius: 6px;
+  background: #fff;
+  color: #33463a;
+  font-size: 11px;
+  text-align: center;
+}
+
+.card-ai-count small {
+  color: #8c988c;
+  font-size: 10px;
+}
+
 .card-ai-drafts {
   display: flex;
   flex-direction: column;
@@ -422,4 +459,37 @@
   font-size: 11.5px;
   line-height: 1.6;
   white-space: pre-wrap;
+}
+
+/* 表格识别预览：可编辑 Markdown，确认后才写入卡片。 */
+.card-table-draft label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-table-draft label span {
+  color: #55635a;
+  font-size: 11px;
+}
+
+.card-table-draft textarea {
+  width: 100%;
+  min-height: 200px;
+  padding: 10px 12px;
+  border: 1px solid #dbe4d6;
+  border-radius: 9px;
+  color: #33463a;
+  background: #fbfcf8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.65;
+  resize: vertical;
+}
+
+.card-table-hint {
+  margin: 8px 0 0;
+  color: #8b9689;
+  font-size: 10.5px;
+  line-height: 1.6;
 }

@@ -84,7 +84,36 @@ const cards = Array.from({ length: CARD_COUNT }, (_, index) => ({
     : 'new',
 }))
 
-const pdfBytes = readFileSync(new URL(process.env.SCAN ? '../test-fixtures/scan.pdf' : '../test-fixtures/mini.pdf', import.meta.url))
+/**
+ * STEP=thumb-virtual 需要一本多页文档：现场拼一份最简 PDF（空页），
+ * 这样不必把 500MB 的 test-large.pdf 塞进 mock 的 base64。
+ */
+function buildBlankPdf(pageCount) {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>']
+  const kids = Array.from({ length: pageCount }, (_, index) => `${3 + index * 2} 0 R`).join(' ')
+  objects.push(`<< /Type /Pages /Kids [${kids}] /Count ${pageCount} >>`)
+  for (let index = 0; index < pageCount; index += 1) {
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents ${4 + index * 2} 0 R /Resources << >> >>`)
+    objects.push('<< /Length 1 >>\nstream\n\nendstream')
+  }
+  let body = '%PDF-1.4\n'
+  const offsets = []
+  objects.forEach((text, index) => {
+    offsets.push(Buffer.byteLength(body, 'latin1'))
+    body += `${index + 1} 0 obj\n${text}\nendobj\n`
+  })
+  const xrefOffset = Buffer.byteLength(body, 'latin1')
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (const offset of offsets) body += `${String(offset).padStart(10, '0')} 00000 n \n`
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+  return body
+}
+
+const virtualPageCount = Number(process.env.THUMB_PAGES ?? 0)
+const underlineSeed = process.env.STEP === 'underline'
+const pdfBytes = virtualPageCount > 0
+  ? Buffer.from(buildBlankPdf(virtualPageCount), 'latin1')
+  : readFileSync(new URL(process.env.SCAN ? '../test-fixtures/scan.pdf' : '../test-fixtures/mini.pdf', import.meta.url))
 const pdfBase64 = pdfBytes.toString('base64')
 
 const document = {
@@ -94,20 +123,23 @@ const document = {
   original_path: null,
   content_hash: 'hash',
   file_size: pdfBytes.length,
-  page_count: 1,
+  page_count: virtualPageCount > 0 ? virtualPageCount : 1,
   file_status: 'ready',
   last_page: 1,
   created_at: '2026-11-03T00:00:00.000Z',
   updated_at: '2026-11-03T00:00:00.000Z',
 }
 
-await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, emptyDocCanvas, styleLink, board, recallSeed, clozeSeed, readingSeedPass, readingSeedNote }) => {
+await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, emptyDocCanvas, styleLink, board, recallSeed, clozeSeed, underlineSeed, readingSeedPass, readingSeedNote, aiReady }) => {
   const bytes = Uint8Array.from(atob(pdfBase64), (char) => char.charCodeAt(0))
   const cardState = cards.map((card) => ({ ...card }))
   window.__documentTitle = () => document.title
   // 回收站：删除只把卡片挪到这里，恢复时放回原数组（与后端软删除一致）。
   const trashState = []
   window.__trashState = trashState
+  // STEP=underline：把新建卡片的标注也登记进 list_annotations，界面上能看到刚划的线。
+  const createdAnnotations = []
+  window.__createdAnnotations = createdAnnotations
   // 关联链接：可增删，反向链接面板依赖它。
   const linkState = styleLink
     ? [{ id: 'link-1', source_card_id: 'c1', target_card_id: 'c2', label: '', created_at: '2026-11-03T00:00:00.000Z' }]
@@ -549,6 +581,7 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       return readingState
     },
     list_annotations: () => [
+      ...createdAnnotations,
       {
         id: 'ann-1',
         card_id: 'c1',
@@ -577,6 +610,22 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
           kind: 'highlight',
           page: 1,
           geometry: { rects: [{ x: 0.1, y: 0.52, width: 0.42, height: 0.05 }] },
+          style: {},
+          created_at: '2026-11-03T00:00:00.000Z',
+          updated_at: '2026-11-03T00:00:00.000Z',
+        },
+      ] : []),
+      // STEP=underline：预置一条两行的下划线标注，验证按行渲染与命中区。
+      ...(underlineSeed ? [
+        {
+          id: 'ann-underline',
+          card_id: 'c2',
+          kind: 'underline',
+          page: 1,
+          geometry: { rects: [
+            { x: 0.55, y: 0.62, width: 0.3, height: 0.03 },
+            { x: 0.55, y: 0.66, width: 0.24, height: 0.03 },
+          ] },
           style: {},
           created_at: '2026-11-03T00:00:00.000Z',
           updated_at: '2026-11-03T00:00:00.000Z',
@@ -646,6 +695,18 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       const canvasId = input.canvas_id ?? 'main'
       const ids = layoutMembership[canvasId] ?? (layoutMembership[canvasId] = [])
       ids.push(created.id)
+      if (underlineSeed && input.annotation && input.source_ref) {
+        createdAnnotations.push({
+          id: `ann-created-${createdAnnotations.length + 1}`,
+          card_id: created.id,
+          kind: input.annotation.kind,
+          page: input.source_ref.page ?? 1,
+          geometry: input.annotation.geometry ?? { rects: [] },
+          style: input.annotation.style ?? {},
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+      }
       return { ...created }
     },
     clear_mindmap_cards: (args) => {
@@ -808,6 +869,8 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
           width: page?.width ?? 0,
           height: page?.height ?? 0,
           size: (page?.base64 ?? '').length,
+          lineCount: (page?.lines ?? []).length,
+          lines: (page?.lines ?? []).map((line) => line?.text ?? ''),
         })),
       }
       return args?.destination ?? ''
@@ -868,7 +931,20 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       const notebookIndex = window.__notebookIndexState ?? {}
       let notebookPages = 0
       for (const list of Object.values(notebookIndex)) notebookPages += list.length
-      return { documents: byDoc.size, pages, ocrPages, notebooks: Object.keys(notebookIndex).length, notebookPages }
+      return {
+        documents: byDoc.size,
+        pages,
+        ocrPages,
+        notebooks: Object.keys(notebookIndex).length,
+        notebookPages,
+        // mock 不存全文，按每页约 3 字节/字给一个可显示的量级。
+        indexBytes: pages * 90,
+        notebookBytes: notebookPages * 80,
+      }
+    },
+    cleanup_orphan_index: () => {
+      window.__cleanupCalls = (window.__cleanupCalls ?? 0) + 1
+      return { pages: 0, notebookPages: 0 }
     },
     global_search: (args) => {
       const query = String(args?.query ?? '').trim()
@@ -960,14 +1036,22 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       if (args?.title) document.title = args.title
       return { ...document }
     },
-    get_ai_settings: () => ({ baseUrl: '', model: '', apiKey: '' }),
+    get_ai_settings: () => (aiReady
+      ? { baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5vl:7b', apiKey: '', timeoutSecs: 120 }
+      : { baseUrl: '', model: '', apiKey: '' }),
+    recognize_selection: () => '| 列A | 列B |\n| --- | --- |\n| 1 | 2 |',
     explain_card: () => explainText,
     hint_card: () => '想想熵衡量的是什么的不确定性，以及它的单位。',
     ask_card: (args) => `你问的是「${args?.question ?? ''}」：卡片里说熵度量不确定性。`,
-    generate_card_questions: () => ([
-      { question: '熵的物理意义是什么？', answer: '系统不确定性的度量。' },
-      { question: '熵的单位是什么？', answer: 'bit（或 nat）。' },
-    ]),
+    generate_card_questions: (args) => {
+      // 记录数量偏好：界面改成 6 后，重新出题应当把 6 传给后端（mock 固定返回 2 条）。
+      window.__questionCounts ??= []
+      window.__questionCounts.push(args?.count ?? null)
+      return [
+        { question: '熵的物理意义是什么？', answer: '系统不确定性的度量。' },
+        { question: '熵的单位是什么？', answer: 'bit（或 nat）。' },
+      ]
+    },
     update_card_content: (args) => {
       const input = args?.input ?? args ?? {}
       const index = cardState.findIndex((item) => item.id === input.id)
@@ -1053,7 +1137,7 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
     },
     transformCallback: (callback) => callback,
   }
-    }, { cards, document, pdfBase64, dense: process.env.DENSE === '1', canvasPref: process.env.CANVAS_PREF ?? 'main', emptyDocCanvas: process.env.EMPTY_DOC_CANVAS === '1', styleLink: process.env.STYLE_LINK === '1', board: process.env.BOARD === '1', recallSeed: process.env.RECALL_SEED === '1', clozeSeed: process.env.CLOZE_SEED === '1', readingSeedPass: process.env.READING_SEED_PASS ?? '', readingSeedNote: process.env.READING_SEED_NOTE ?? '' })
+    }, { cards, document, pdfBase64, dense: process.env.DENSE === '1', canvasPref: process.env.CANVAS_PREF ?? 'main', emptyDocCanvas: process.env.EMPTY_DOC_CANVAS === '1', styleLink: process.env.STYLE_LINK === '1', board: process.env.BOARD === '1', recallSeed: process.env.RECALL_SEED === '1', clozeSeed: process.env.CLOZE_SEED === '1', underlineSeed, readingSeedPass: process.env.READING_SEED_PASS ?? '', readingSeedNote: process.env.READING_SEED_NOTE ?? '', aiReady: process.env.AI_READY === '1' })
 
 await page.goto('http://127.0.0.1:1420/', { waitUntil: 'domcontentloaded' })
 await page.waitForSelector('.app-shell')
@@ -1234,6 +1318,71 @@ if (process.env.STEP === 'zoom-drag') {
   }
   await browser.close()
   console.log(JSON.stringify({ problems, step: 'zoom-drag', cardCount: CARD_COUNT, zoom, nodesAtZoom, dragMs, frames, ...metrics }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
+// STEP=zoom-memory：PDF 缩放按本书记住；恢复 100% 也会记住，重开文档不回到默认。
+if (process.env.STEP === 'zoom-memory') {
+  const openDoc = async () => {
+    await page.locator('.document-card').first().click()
+    await page.waitForSelector('.pdf-annotation-layer', { timeout: 30000 })
+    await page.waitForTimeout(900)
+  }
+  const readZoom = async () => {
+    await page.locator('.pdf-dock button', { hasText: '更多' }).click()
+    await page.waitForSelector('.pdf-dock-menu', { timeout: 5000 })
+    const value = (await page.locator('[data-testid="pdf-dock-zoom-value"]').innerText()).trim()
+    await page.locator('.pdf-dock button', { hasText: '更多' }).click()
+    await page.waitForTimeout(250)
+    return value
+  }
+  const zoomIn = async (times) => {
+    await page.locator('.pdf-dock button', { hasText: '更多' }).click()
+    await page.waitForSelector('.pdf-dock-menu', { timeout: 5000 })
+    for (let index = 0; index < times; index += 1) {
+      await page.locator('[data-testid="pdf-dock-zoom-in"]').click()
+    }
+    await page.waitForTimeout(350)
+  }
+
+  await openDoc()
+  const initial = await readZoom()
+  if (initial !== '100%') problems.push(`新书默认缩放应为 100%：${initial}`)
+
+  await zoomIn(2)
+  const zoomed = (await page.locator('[data-testid="pdf-dock-zoom-value"]').innerText()).trim()
+  if (zoomed !== '120%') problems.push(`两次放大后应为 120%：${zoomed}`)
+  await page.locator('.pdf-dock button', { hasText: '更多' }).click()
+  await page.waitForTimeout(300)
+
+  const stored = await page.evaluate(() => localStorage.getItem('pdfnote.pdf.scale.doc1'))
+  if (stored !== '1.2') problems.push(`本书缩放没有落盘：${stored}`)
+  const lastStored = await page.evaluate(() => localStorage.getItem('pdfnote.pdf.scale.last'))
+  if (lastStored !== '1.2') problems.push(`最近缩放没有落盘：${lastStored}`)
+
+  // 重新加载页面（等同关掉再打开 App），再打开同一本书应还是 120%。
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.app-shell', { timeout: 15000 })
+  await page.waitForTimeout(600)
+  await openDoc()
+  const restored = await readZoom()
+  if (restored !== '120%') problems.push(`重开后没有保持缩放：${restored}`)
+
+  // 恢复 100% 也要记住，不能被「上次的 120%」盖回来。
+  await page.locator('.pdf-dock button', { hasText: '更多' }).click()
+  await page.waitForSelector('.pdf-dock-menu', { timeout: 5000 })
+  await page.locator('[data-testid="pdf-dock-zoom-reset"]').click()
+  await page.waitForTimeout(400)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('.app-shell', { timeout: 15000 })
+  await page.waitForTimeout(600)
+  await openDoc()
+  const reset = await readZoom()
+  if (reset !== '100%') problems.push(`恢复 100% 后没有保持：${reset}`)
+
+  if (process.env.SHOT) await page.screenshot({ path: '/tmp/pdf-zoom.png' })
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'zoom-memory', initial, zoomed, restored, reset, stored }, null, 2))
   process.exit(problems.length ? 1 : 0)
 }
 
@@ -2677,6 +2826,22 @@ if (process.env.STEP === 'section-progress') {
   if (weekly.rank.length !== 3) problems.push(`排行应有 3 格：${weekly.rank.length}`)
   if (!weekly.rank[0]?.includes('测试教材')) problems.push(`排行第一本不对：${weekly.rank[0]}`)
   if (!weekly.rankGoal.includes('再读 11 本')) problems.push(`年度目标提示不对：${weekly.rankGoal}`)
+
+  // 年度目标可配：设置保存后广播事件，报告里的「再读 N 本」应立即跟着变。
+  await page.evaluate(() => {
+    localStorage.setItem('pdfnote.reading.yearGoal', '20')
+    window.dispatchEvent(new CustomEvent('pdfnote:reading-goal', { detail: 20 }))
+  })
+  await page.waitForTimeout(300)
+  const customGoal = await page.evaluate(() => document.querySelector('.pdf-rank-goal')?.textContent ?? '')
+  if (!customGoal.includes('再读 19 本') || !customGoal.includes('20 本的目标')) {
+    problems.push(`自定义年度目标没有生效：${customGoal}`)
+  }
+  await page.evaluate(() => {
+    localStorage.setItem('pdfnote.reading.yearGoal', '12')
+    window.dispatchEvent(new CustomEvent('pdfnote:reading-goal', { detail: 12 }))
+  })
+  await page.waitForTimeout(200)
   if (!weekly.stuck[0]?.includes('第一章 绪论')) problems.push(`卡住小节不对：${weekly.stuck[0]}`)
   if (!weekly.stuck[0]?.includes('复习 7 次')) problems.push(`卡住明细不对：${weekly.stuck[0]}`)
 
@@ -3446,6 +3611,16 @@ if (process.env.STEP === 'library-index') {
   const ocrChecked = await page.locator('[data-testid="search-index-ocr"]').isChecked()
   if (!ocrChecked) problems.push('OCR 选项默认应勾选')
 
+  // 索引规模：正文字节数可显示；「清理孤儿索引」在没有孤儿时明确提示。
+  const bytesText = await page.locator('[data-testid="search-index-bytes"]').innerText()
+  if (bytesText === '—') problems.push('索引文本大小没有显示')
+  await page.locator('[data-testid="search-index-cleanup"]').click()
+  await page.waitForSelector('[data-testid="search-index-cleanup-result"]', { timeout: 5000 })
+  const cleanupText = await page.locator('[data-testid="search-index-cleanup-result"]').innerText()
+  if (!cleanupText.includes('没有孤儿索引')) problems.push(`无孤儿时提示不对：${cleanupText}`)
+  const cleanupCalls = await page.evaluate(() => window.__cleanupCalls ?? 0)
+  if (cleanupCalls !== 1) problems.push(`清理命令没有调用：${cleanupCalls}`)
+
   await page.evaluate(() => {
     window.__tocOcrLines = [{ text: '扫描页上的文字' }, { text: '第二行' }]
   })
@@ -3454,6 +3629,8 @@ if (process.env.STEP === 'library-index') {
   const summary = await page.locator('[data-testid="search-index-summary"]').innerText()
   if (process.env.SHOT) await page.screenshot({ path: '/tmp/library-index.png' })
   if (!summary.includes('OCR 1 页')) problems.push(`OCR 页数不对：${summary}`)
+  const bytesAfter = await page.locator('[data-testid="search-index-bytes"]').innerText()
+  if (!bytesAfter || bytesAfter === '—') problems.push(`索引完成后大小没有更新：${bytesAfter}`)
 
   const calls = await page.evaluate(() => window.__pageIndexCalls ?? [])
   const ocrPage = calls.flatMap((call) => call.pages).find((page) => page.source === 'ocr')
@@ -3648,7 +3825,8 @@ if (process.env.STEP === 'dark-shots') {
   process.exit(problems.length ? 1 : 0)
 }
 
-// STEP=thumbnails：缩略图侧栏、当前页高亮、点缩略图跳页。
+// STEP=thumbnails：缩略图侧栏、虚拟列表、当前页高亮、点缩略图跳页。
+// THUMB_PAGES=24 用现场生成的多页 PDF 验证「只挂窗口内的行」；默认 1 页跑基础路径。
 if (process.env.STEP === 'thumbnails') {
   await page.locator('.document-card').first().click()
   await page.waitForSelector('.pdf-annotation-layer', { timeout: 30000 })
@@ -3657,24 +3835,41 @@ if (process.env.STEP === 'thumbnails') {
   await page.locator('[data-testid="pdf-thumbs-open"]').click()
   await page.waitForSelector('[data-testid="pdf-thumbs"]', { timeout: 5000 })
   await page.waitForTimeout(1200)
-  const opened = await page.evaluate(() => {
+  const readThumbs = () => page.evaluate(() => {
     const pill = document.querySelector('.pdf-page-pill span')?.textContent ?? ''
     const total = Number(pill.match(/\/\s*(\d+)/u)?.[1] ?? 0)
+    const spacer = document.querySelector('[data-testid="pdf-thumbs-spacer"]')
     return {
       total,
-      thumbs: document.querySelectorAll('[data-testid="pdf-thumb"]').length,
+      mounted: document.querySelectorAll('[data-testid="pdf-thumb"]').length,
+      spacerHeight: spacer ? Math.round(spacer.getBoundingClientRect().height) : 0,
       images: document.querySelectorAll('.pdf-thumb img').length,
       active: document.querySelector('.pdf-thumb.is-active')?.getAttribute('data-thumb-page') ?? '',
+      pages: [...document.querySelectorAll('[data-thumb-page]')]
+        .map((node) => Number(node.getAttribute('data-thumb-page'))),
     }
   })
-  if (opened.thumbs !== opened.total) problems.push(`缩略图数量应与页数一致：${opened.thumbs}/${opened.total}`)
+  const opened = await readThumbs()
+  if (opened.mounted > opened.total) problems.push(`挂载的缩略图比页数还多：${opened.mounted}/${opened.total}`)
   if (opened.images < 1) problems.push(`缩略图没有渲染出来：${opened.images}`)
   if (opened.active !== '1') problems.push(`初始当前页高亮不对：${opened.active}`)
+  if (opened.total >= 10) {
+    if (opened.mounted >= opened.total) problems.push(`缩略图没有虚拟化：挂载 ${opened.mounted}/${opened.total}`)
+    if (opened.mounted > 12) problems.push(`窗口内挂载了太多行：${opened.mounted}`)
+    if (Math.abs(opened.spacerHeight - opened.total * 190) > 2) {
+      problems.push(`占位高度应与页数一致：${opened.spacerHeight} vs ${opened.total * 190}`)
+    }
+  }
 
-  // mini.pdf 只有一页时无法测跳页，改成点当前页仍保持在第一页。
+  // 先测点击跳页：列表还在顶部、目标行就在视口里，避免和后面的平滑滚动抢位置。
+  // mini.pdf 只有一页时退化为「点当前页仍停在第一页」。
   const target = opened.total >= 2 ? 2 : 1
   await page.locator(`[data-thumb-page="${target}"]`).click()
-  await page.waitForTimeout(900)
+  await page.waitForFunction((page) => {
+    const pill = document.querySelector('.pdf-page-pill span')?.textContent ?? ''
+    return pill.includes(`第 ${page} /`)
+  }, target, { timeout: 15000 })
+  await page.waitForTimeout(400)
   const jumped = await page.evaluate(() => ({
     active: document.querySelector('.pdf-thumb.is-active')?.getAttribute('data-thumb-page') ?? '',
     pill: document.querySelector('.pdf-page-pill span')?.textContent ?? '',
@@ -3682,13 +3877,207 @@ if (process.env.STEP === 'thumbnails') {
   if (jumped.active !== String(target)) problems.push(`点击缩略图后高亮不对：${jumped.active}`)
   if (!jumped.pill.includes(`第 ${target}`)) problems.push(`点击缩略图没有跳页：${jumped.pill}`)
 
+  let scrolled = null
+  let autoScrolled = null
+  if (opened.total >= 10) {
+    // 滚到底：最后一行才被挂载出来，说明窗口跟着滚动走。
+    await page.locator('.pdf-thumbs-rail').evaluate((rail) => { rail.scrollTop = rail.scrollHeight })
+    await page.waitForTimeout(700)
+    scrolled = await readThumbs()
+    if (!scrolled.pages.includes(opened.total)) {
+      problems.push(`滚到底后最后一行没有挂载：${JSON.stringify(scrolled.pages)}`)
+    }
+
+    // 回顶部后用页码跳转：当前页在窗口外，侧栏应自动滚过去并挂载它。
+    // 嵌入工作台没有顶栏，跳页在工具坞「更多」菜单里。
+    await page.locator('.pdf-thumbs-rail').evaluate((rail) => { rail.scrollTop = 0 })
+    await page.waitForTimeout(500)
+    await page.locator('.pdf-dock button', { hasText: '更多' }).click()
+    await page.waitForSelector('.pdf-dock-menu', { timeout: 5000 })
+    await page.locator('.pdf-dock-menu input[aria-label="跳转页码"]').fill(String(opened.total))
+    await page.locator('.pdf-dock-menu button', { hasText: '前往' }).click()
+    // 跳页是平滑滚动，长距离要等它停稳再断言，否则读到的是动画中间页。
+    await page.waitForFunction((page) => {
+      const pill = document.querySelector('.pdf-page-pill span')?.textContent ?? ''
+      return pill.includes(`第 ${page} /`)
+    }, opened.total, { timeout: 15000 })
+    await page.waitForTimeout(600)
+    await page.locator('.pdf-dock button', { hasText: '更多' }).click()
+    autoScrolled = await readThumbs()
+    if (autoScrolled.active !== String(opened.total)) {
+      problems.push(`跳页后当前页高亮不对：${autoScrolled.active}`)
+    }
+    if (!autoScrolled.pages.includes(opened.total)) {
+      problems.push(`跳页后侧栏没有滚到当前页：${JSON.stringify(autoScrolled.pages)}`)
+    }
+  }
+
   if (process.env.SHOT) await page.screenshot({ path: '/tmp/pdf-thumbs.png' })
   await page.locator('[data-testid="pdf-thumbs-close"]').click()
   await page.waitForTimeout(300)
   if (await page.locator('[data-testid="pdf-thumbs"]').count() !== 0) problems.push('缩略图侧栏没有关闭')
 
   await browser.close()
-  console.log(JSON.stringify({ problems, step: 'thumbnails', opened, jumped }, null, 2))
+  console.log(JSON.stringify({ problems, step: 'thumbnails', opened, scrolled, autoScrolled, jumped }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
+// STEP=underline：下划线工具建卡、按行几何、按行渲染；高亮路径不受影响。
+if (process.env.STEP === 'underline') {
+  await page.locator('.document-card').first().click()
+  await page.waitForSelector('.pdf-annotation-layer', { timeout: 30000 })
+  await page.waitForTimeout(1200)
+
+  // 预置的两行下划线：只画两条线，矩形只做命中区。
+  const seeded = await page.evaluate(() => ({
+    marks: document.querySelectorAll('.pdf-annotation.is-underline').length,
+    lines: document.querySelectorAll('.pdf-annotation.is-underline .pdf-underline-mark line').length,
+    rects: document.querySelectorAll('.pdf-annotation.is-underline rect').length,
+  }))
+  if (seeded.marks !== 1) problems.push(`预置下划线没有渲染：${seeded.marks}`)
+  if (seeded.lines !== 2) problems.push(`下划线应按行画 2 条线：${seeded.lines}`)
+  if (seeded.rects !== 2) problems.push(`下划线每行应有独立命中区：${seeded.rects}`)
+
+  // 先进入文字模式拿到真实行盒，再把拖拽范围对准正文两行——否则可能划过空白区，
+  // 拿不到摘录、也没法验证「按行落笔」。
+  await page.getByRole('button', { name: '文字', exact: true }).click()
+  await page.waitForSelector('.pdf-text-line', { timeout: 60000 })
+  await page.waitForTimeout(600)
+  const area = await page.evaluate(() => {
+    const surface = document.querySelector('.pdf-surface')?.getBoundingClientRect()
+    const lines = [...document.querySelectorAll('.pdf-text-line')]
+      .filter((line) => (line.textContent ?? '').trim().length > 1)
+    if (!surface || lines.length === 0) return null
+    const boxes = lines.slice(0, 2).map((line) => line.getBoundingClientRect())
+    const left = Math.min(...boxes.map((box) => box.left))
+    const top = Math.min(...boxes.map((box) => box.top))
+    const right = Math.min(surface.right, Math.max(...boxes.map((box) => box.right)))
+    const bottom = Math.min(surface.bottom, Math.max(...boxes.map((box) => box.bottom)))
+    return {
+      x: (left - surface.left) / surface.width,
+      y: (top - surface.top) / surface.height,
+      width: (right - left) / surface.width,
+      height: (bottom - top) / surface.height,
+      lineCount: boxes.length,
+    }
+  })
+
+  const tool = page.locator('[data-testid="pdf-dock-underline"]')
+  if (await tool.isDisabled()) problems.push('下划线工具不可用（不应受粗读限制）')
+  await tool.click()
+  await page.waitForTimeout(300)
+  const pressed = await tool.getAttribute('aria-pressed')
+  if (pressed !== 'true') problems.push(`下划线工具没有选中：${pressed}`)
+
+  const surface = page.locator('.pdf-surface').first()
+  const box = await surface.boundingBox()
+  let created = null
+  if (!box || !area) {
+    problems.push(`找不到 PDF 页面或正文行，无法测试下划线拖拽（area=${JSON.stringify(area)}）`)
+  } else {
+    const drag = async (fromX, fromY, toX, toY) => {
+      await page.mouse.move(box.x + box.width * fromX, box.y + box.height * fromY)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width * toX, box.y + box.height * toY, { steps: 6 })
+      await page.mouse.up()
+    }
+    // 四周各收 1px 内缩，确保起点落在行内、不擦到行盒边缘。
+    await drag(area.x + 0.002, area.y + 0.002, area.x + area.width - 0.002, area.y + area.height - 0.002)
+    await page.waitForFunction(() => (window.__createInputs?.length ?? 0) > 0, null, { timeout: 15000 })
+    created = await page.evaluate(() => {
+      const input = window.__createInputs.at(-1)
+      return {
+        kind: input?.annotation?.kind ?? '',
+        rects: input?.annotation?.geometry?.rects?.length ?? 0,
+        excerpt: input?.excerpt ?? '',
+      }
+    })
+    if (created.kind !== 'underline') problems.push(`下划线工具建卡类型不对：${created.kind}`)
+    if (created.rects < 1) problems.push(`下划线标注没有几何：${created.rects}`)
+    if (area.lineCount >= 2 && created.rects < 2) {
+      problems.push(`下划线应按行拆成多块几何：覆盖 ${area.lineCount} 行，实际 ${created.rects} 块`)
+    }
+    if (!created.excerpt) problems.push('下划线建卡没有摘录文字（文字层应命中）')
+    if (await page.locator('.pdf-draft').count() !== 0) problems.push('拖拽结束后草稿没有清掉')
+
+    // 建卡后重新拉标注：预置 1 条 + 新建 1 条，各 2 行 → 2 个 group、4 条线。
+    await page.waitForTimeout(700)
+    const afterCreate = await page.evaluate(() => ({
+      marks: document.querySelectorAll('.pdf-annotation.is-underline').length,
+      lines: document.querySelectorAll('.pdf-annotation.is-underline .pdf-underline-mark line').length,
+    }))
+    if (afterCreate.marks !== 2) problems.push(`新建下划线没有回到画布：${afterCreate.marks} 条`)
+    if (afterCreate.lines !== 4) problems.push(`新建下划线没有按行渲染：${afterCreate.lines} 条线`)
+
+    // 换回高亮：同一套拖拽仍应建高亮卡，不能被新分支带偏。
+    // 嵌入工作台没有顶栏工具条，只有底部工具坞（高亮按钮的文案是「颜色」）。
+    await page.locator('.pdf-dock button', { hasText: '颜色' }).first().click()
+    await page.waitForTimeout(200)
+    await drag(area.x + 0.002, area.y + 0.002, area.x + area.width - 0.002, area.y + area.height - 0.002)
+    await page.waitForFunction(() => (window.__createInputs?.length ?? 0) > 1, null, { timeout: 15000 })
+    const highlighted = await page.evaluate(() => window.__createInputs.at(-1)?.annotation?.kind ?? '')
+    if (highlighted !== 'highlight') problems.push(`高亮工具建卡类型不对：${highlighted}`)
+  }
+
+  if (process.env.SHOT) await page.screenshot({ path: '/tmp/pdf-underline.png' })
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'underline', seeded, created }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
+// STEP=table-recognize：表格识别的入口在标注右键菜单；结果先预览，取消不写、确认才写。
+if (process.env.STEP === 'table-recognize') {
+  await page.locator('.document-card').first().click()
+  await page.waitForSelector('.pdf-annotation-layer', { timeout: 30000 })
+  await page.waitForTimeout(1000)
+  const readCard = () => page.evaluate(() => {
+    const card = window.__cardState.find((item) => item.id === 'c1')
+    return { excerpt: card?.excerpt ?? '', note: card?.user_note ?? '' }
+  })
+  const before = await readCard()
+
+  const recognize = async () => {
+    await page.locator('[data-annotation-id="ann-1"]').click({ button: 'right' })
+    await page.waitForSelector('.context-menu', { timeout: 5000 })
+    const item = page.locator('.context-menu-item', { hasText: '识别表格' })
+    if (await item.count() !== 1) problems.push('标注右键菜单缺少「识别表格」')
+    await item.first().click()
+    await page.waitForSelector('[data-testid="table-recognize-dialog"]', { timeout: 8000 })
+    const text = await page.locator('[data-testid="table-recognize-textarea"]').inputValue()
+    if (!text.includes('| 列A |')) problems.push(`识别结果没有进预览框：${text}`)
+    return page.locator('[data-testid="table-recognize-textarea"]')
+  }
+
+  // 取消：预览期间和取消后都不能动原卡片。
+  await recognize()
+  if ((await readCard()).excerpt !== before.excerpt) problems.push('预览阶段就覆盖了摘录')
+  await page.locator('[data-testid="table-recognize-cancel"]').click()
+  await page.waitForTimeout(300)
+  if (await page.locator('[data-testid="table-recognize-dialog"]').count() !== 0) problems.push('取消后弹窗没关')
+  const afterCancel = await readCard()
+  if (afterCancel.excerpt !== before.excerpt || afterCancel.note !== before.note) {
+    problems.push(`取消后卡片被改动：${JSON.stringify(afterCancel)}`)
+  }
+
+  // 追加到笔记：摘录保留，表格落到笔记末尾。
+  await recognize()
+  await page.locator('[data-testid="table-recognize-append"]').click()
+  await page.waitForTimeout(800)
+  const appended = await readCard()
+  if (appended.excerpt !== before.excerpt) problems.push(`追加到笔记不应改摘录：${appended.excerpt}`)
+  if (!appended.note.includes('| 列A |')) problems.push(`表格没有追加到笔记：${appended.note}`)
+
+  // 替换摘录：原文被 Markdown 表格替换。
+  await recognize()
+  await page.locator('[data-testid="table-recognize-replace"]').click()
+  await page.waitForTimeout(800)
+  const replaced = await readCard()
+  if (!replaced.excerpt.includes('| 列A |')) problems.push(`替换摘录没有写入表格：${replaced.excerpt}`)
+  if (!replaced.note.includes('| 列A |')) problems.push('替换摘录不应清掉已追加的笔记')
+
+  if (process.env.SHOT) await page.screenshot({ path: '/tmp/table-recognize.png' })
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'table-recognize', before, appended, replaced }, null, 2))
   process.exit(problems.length ? 1 : 0)
 }
 
@@ -3722,6 +4111,18 @@ if (process.env.STEP === 'ai-dialogs') {
   await page.waitForSelector('[data-testid="ai-generate-list"]', { timeout: 8000 })
   const drafts = await page.locator('.card-ai-draft').count()
   if (drafts !== 2) problems.push(`出题草稿数量不对：${drafts}`)
+  const firstCount = await page.evaluate(() => window.__questionCounts?.at(-1) ?? null)
+  if (firstCount !== 4) problems.push(`首次出题数量应为默认 4：${firstCount}`)
+
+  // 数量偏好：改成 6 后点「重新出题」，传给后端的是 6，并记住到 localStorage。
+  await page.locator('[data-testid="ai-generate-count"]').fill('6')
+  await page.locator('.card-dialog footer button', { hasText: '重新出题' }).click()
+  await page.waitForFunction(() => (window.__questionCounts?.length ?? 0) > 1, null, { timeout: 8000 })
+  await page.waitForTimeout(400)
+  const secondCount = await page.evaluate(() => window.__questionCounts?.at(-1) ?? null)
+  if (secondCount !== 6) problems.push(`改数量后出题数量不对：${secondCount}`)
+  const savedCount = await page.evaluate(() => localStorage.getItem('pdfnote.ai.questionCount'))
+  if (savedCount !== '6') problems.push(`出题数量没有记住：${savedCount}`)
   if (process.env.SHOT) await page.screenshot({ path: '/tmp/ai-generate.png' })
   await page.locator('[data-testid="ai-generate-create"]').click()
   await page.waitForTimeout(1200)
@@ -4268,10 +4669,15 @@ if (process.env.STEP === 'notebook') {
   if (!allExport?.files[0]?.name.startsWith('第 ')) problems.push(`整本文件名不对：${allExport?.files[0]?.name}`)
   if (!allExport?.files[0]?.name.endsWith('.png')) problems.push(`整本文件扩展名不对：${allExport?.files[0]?.name}`)
 
-  // 整本 PDF：页数对齐、目标是 .pdf、每页都有真实 JPEG
-  await page.evaluate(() => { window.__saveDialogPath = '/tmp/pdfnote-notebook.pdf' })
+  // 整本 PDF：页数对齐、目标是 .pdf、每页都有真实 JPEG 与不可见文字层
+  await page.evaluate(() => {
+    window.__saveDialogPath = '/tmp/pdfnote-notebook.pdf'
+    window.__tocOcrLines = [{ text: '手写笔记', x: 0.12, y: 0.2, width: 0.5, height: 0.05 }]
+  })
   await page.locator('[data-testid="notebook-export-open"]').click()
   await page.waitForSelector('[data-testid="notebook-export"]', { timeout: 5000 })
+  const textLayerChecked = await page.locator('[data-testid="notebook-export-text-layer"]').isChecked()
+  if (!textLayerChecked) problems.push('PDF 文字层选项默认应勾选')
   await page.locator('[data-testid="notebook-export-pdf"]').click()
   await page.waitForTimeout(3000)
   const pdfExport = await page.evaluate(() => window.__pdfExport ?? null)
@@ -4281,6 +4687,12 @@ if (process.env.STEP === 'notebook') {
   if (pdfExport?.pages.some((page) => page.size < 2000)) problems.push('PDF 页面图片太小，可能没有渲染')
   if (pdfExport?.pages.some((page) => page.width !== 2000 || page.height !== 2828)) {
     problems.push(`PDF 页面尺寸不对：${JSON.stringify(pdfExport?.pages[0])}`)
+  }
+  if (pdfExport?.pages.some((page) => page.lineCount !== 1)) {
+    problems.push(`PDF 文字层行数不对：${JSON.stringify(pdfExport?.pages.map((page) => page.lineCount))}`)
+  }
+  if (!pdfExport?.pages[0]?.lines.includes('手写笔记')) {
+    problems.push(`PDF 文字层内容不对：${JSON.stringify(pdfExport?.pages[0]?.lines)}`)
   }
 
   // 返回书架并删除

@@ -366,7 +366,8 @@
   font-size: 11.5px;
 }
 
-.settings-fsrs-grid select {
+.settings-fsrs-grid select,
+.settings-fsrs-grid input[type="number"] {
   padding: 6px 8px;
   border: 1px solid #dbe4d6;
   border-radius: 7px;

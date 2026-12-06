@@ -29,11 +29,41 @@ export function readingGoalPercent(seconds: number, goalMinutes: number): number
   return Math.min(100, Math.round((Math.max(0, seconds) / goal) * 100))
 }
 
-/** 年度阅读目标（本数）与还差几本。 */
+/** 年度阅读目标（本数）与还差几本。默认 12 本，可在设置里改。 */
 export const YEARLY_BOOK_GOAL = 12
+export const MIN_YEARLY_BOOK_GOAL = 1
+export const MAX_YEARLY_BOOK_GOAL = 100
+
+export function normalizeYearlyBookGoal(value: number): number {
+  if (!Number.isFinite(value)) return YEARLY_BOOK_GOAL
+  return Math.min(MAX_YEARLY_BOOK_GOAL, Math.max(MIN_YEARLY_BOOK_GOAL, Math.round(value)))
+}
 
 export function booksToGoal(finishedBooks: number, goal = YEARLY_BOOK_GOAL): number {
   return Math.max(0, goal - Math.max(0, Math.floor(finishedBooks)))
+}
+
+const YEAR_GOAL_STORAGE_KEY = 'pdfnote.reading.yearGoal'
+/** 设置里改动年度目标后广播；学习报告的「再读 N 本」立即跟着变。 */
+export const READING_GOAL_EVENT = 'pdfnote:reading-goal'
+
+export function readYearlyBookGoal(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(YEAR_GOAL_STORAGE_KEY)
+    return raw === null || raw === undefined ? YEARLY_BOOK_GOAL : normalizeYearlyBookGoal(Number(raw))
+  } catch {
+    return YEARLY_BOOK_GOAL
+  }
+}
+
+export function saveYearlyBookGoal(value: number): number {
+  const next = normalizeYearlyBookGoal(value)
+  try {
+    globalThis.localStorage?.setItem(YEAR_GOAL_STORAGE_KEY, String(next))
+  } catch {
+    // 隐私模式下只在本会话生效。
+  }
+  return next
 }
 
 /** 排行榜取前 N 本，过滤掉今年没读过的书。 */

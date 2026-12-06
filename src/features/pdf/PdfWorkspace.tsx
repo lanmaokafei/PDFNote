@@ -9,6 +9,7 @@ import {
 } from './pdfjs'
 import type { OcrLine } from '../../services/pdfnote'
 import { CANVAS_CHANGED_EVENT, MINDMAP_CHANGED_EVENT, notifyMindmapChanged, readCanvasId } from '../mindmap/canvas'
+import { MAX_SCALE, MIN_SCALE, normalizeScale, readScale, saveScale } from './zoomPreference'
 import { nextMindmapInsertPoint } from '../mindmap/viewport'
 import type {
   Annotation,
@@ -67,13 +68,14 @@ import {
   TextCursorInput,
   Trash2,
   Type,
+  Underline,
 } from 'lucide-react'
 import { hintCard } from '../../services/ai'
 import { ensurePageIndex } from './pageTextIndex'
-import { LinkDialog, MergeDialog, TagDialog } from '../card/CardDialogs'
+import { LinkDialog, MergeDialog, TableRecognizeDialog, TagDialog } from '../card/CardDialogs'
 import { useCardStore } from '../../store/cardStore'
 import { REVIEW_SCHEDULE_EVENT, reviewCard, type ReviewScheduleChange } from '../review/scheduler'
-import { PdfPage, type PageSize, type PdfContextAction, type PdfTool } from './PdfPage'
+import { PdfPage, type CreatedAnnotation, type PageSize, type PdfContextAction, type PdfTool } from './PdfPage'
 import { linesFromTextContent } from './pageText'
 import { pageViewBox } from './geometry'
 import { BookDigestDialog } from '../book/BookDigestDialog'
@@ -101,9 +103,10 @@ import {
   booksToGoal,
   formatReadingClock,
   localDayKey,
+  READING_GOAL_EVENT,
+  readYearlyBookGoal,
   topReadingBooks,
   yearStartKey,
-  YEARLY_BOOK_GOAL,
 } from '../reading/readingStats'
 import { parseTocText } from './tocText'
 import { ocrLinesToText, renderPageImage } from './tocOcr'
@@ -133,8 +136,6 @@ const DEFAULT_PAGE_SIZE: PageSize = { width: 612, height: 792 }
 const PAGE_PROXY_CACHE_LIMIT = 16
 const EMPTY_INKS: PageInk[] = []
 const INK_COLORS = ['#d94f3d', '#2f6f8f', '#3f7a4c', '#2f3330']
-const MIN_SCALE = 0.5
-const MAX_SCALE = 3
 const EMPTY_ANNOTATIONS: Annotation[] = []
 const EMPTY_NOTES: PageNote[] = []
 
@@ -215,7 +216,9 @@ export function PdfWorkspace({
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [loadAttempt, setLoadAttempt] = useState(0)
-  const [scale, setScale] = useState(1)
+  // 缩放按本书记住（新书沿用上次用过的比例）；读写走 zoomPreference。
+  const [scale, setScale] = useState(() => readScale(document.id))
+  const scaleRef = useRef(scale)
   const [tool, setTool] = useState<PdfTool>('select')
   const [currentPage, setCurrentPage] = useState(1)
   const [pageInput, setPageInput] = useState('1')
@@ -284,6 +287,8 @@ export function PdfWorkspace({
   const [sectionFilter, setSectionFilter] = useState<SectionFilter>('all')
   const [reviewStats, setReviewStats] = useState<CardReviewStat[]>([])
   const [readingStats, setReadingStats] = useState<ReadingStats | null>(null)
+  // 年度目标来自设置（localStorage）；设置里改完会广播，这里跟着刷新文案。
+  const [yearGoal, setYearGoal] = useState(readYearlyBookGoal)
   const [reviewDaily, setReviewDaily] = useState<Array<{ day: string; reviews: number }>>([])
   const [stuckList, setStuckList] = useState<StuckCard[] | null>(null)
   // 跨书汇总：所有书的写卡与复习，不限于当前这本。
@@ -328,6 +333,8 @@ export function PdfWorkspace({
   const [aiReady, setAiReady] = useState(false)
   // 表格识别：把选中卡片的摘录图片转成 Markdown 表格。
   const [tableBusy, setTableBusy] = useState(false)
+  // 识别结果先放进预览弹窗，用户确认后再写卡片（避免直接覆盖原摘录）。
+  const [tableDraft, setTableDraft] = useState<{ cardId: string; markdown: string } | null>(null)
   const [aiTimeoutSecs, setAiTimeoutSecs] = useState(120)
 
   // 资料库打开 PDF 不走粗读流程：阶段条不渲染，工具按精读档解锁。
@@ -426,6 +433,16 @@ export function PdfWorkspace({
       active = false
       window.removeEventListener('pdfnote:ai-settings-changed', onChanged)
     }
+  }, [])
+
+  // 设置里改年度目标：不用重开文档，报告里的「再读 N 本」立刻跟着变。
+  useEffect(() => {
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<number>).detail
+      setYearGoal(typeof detail === 'number' ? detail : readYearlyBookGoal())
+    }
+    window.addEventListener(READING_GOAL_EVENT, onChanged)
+    return () => window.removeEventListener(READING_GOAL_EVENT, onChanged)
   }, [])
 
   useEffect(() => {
@@ -745,6 +762,13 @@ export function PdfWorkspace({
       if (!userNavigatedRef.current) return
       void updateDocumentProgress(id, progressPageRef.current).catch(() => undefined)
     }
+  }, [document.id])
+
+  // 切书：读回这本书上次的缩放；没记录就沿用上次任意一本的比例，不从 100% 重来。
+  useEffect(() => {
+    const saved = readScale(document.id)
+    scaleRef.current = saved
+    setScale(saved)
   }, [document.id])
 
   useEffect(() => {
@@ -1292,7 +1316,7 @@ export function PdfWorkspace({
     excerpt: string,
     ocrImage?: string,
     archiveImage?: string,
-    annotationKind?: 'highlight' | 'rectangle',
+    annotation?: CreatedAnnotation,
   ) => {
     if (creating || recallMode) return
     setCreating(true)
@@ -1379,8 +1403,9 @@ export function PdfWorkspace({
         // 普通文字层摘录不存图，避免数据库被重复截图撑大；公式与 OCR 结果保留原图。
         excerpt_image: finalExcerpt && !isFormula && !usedOcr ? undefined : cardImage,
         annotation: {
-          kind: annotationKind ?? (tool === 'rectangle' ? 'rectangle' : 'highlight'),
-          geometry: { rects: [rect] },
+          kind: annotation?.kind ?? (tool === 'rectangle' ? 'rectangle' : 'highlight'),
+          // 下划线一行一块几何；其它标注沿用选区矩形。
+          geometry: { rects: annotation?.rects?.length ? annotation.rects : [rect] },
         },
       })
       if (isFormula && !card.tags.includes('公式')) {
@@ -1614,9 +1639,8 @@ export function PdfWorkspace({
     ? reviewedCards[selectedAnnotation.card_id] ?? cardsById[selectedAnnotation.card_id] ?? null
     : null
 
-  /** 把选中卡片的摘录图片识别成 Markdown 表格，写回摘录（需要配置视觉模型）。 */
-  const recognizeSelectedTable = async () => {
-    const card = selectedCard
+  /** 把卡片的摘录图片识别成 Markdown 表格；先预览，用户确认后再写卡片。 */
+  const recognizeTableFor = async (card: Card | null) => {
     if (!card?.excerpt_image || tableBusy) return
     setTableBusy(true)
     setOperationError('')
@@ -1624,15 +1648,43 @@ export function PdfWorkspace({
     try {
       const markdown = (await recognizeSelection(card.excerpt_image, 'table')).trim()
       if (!markdown) throw new Error('模型返回了空内容')
-      await updateCardContent({ id: card.id, question: card.question, excerpt: markdown, user_note: card.user_note })
-      if (selectedAnnotation) invalidateAnnotations(selectedAnnotation.page)
-      callbacksRef.current.onCardsChanged()
-      setNotice('表格已识别为 Markdown，请核对表头与单元格。')
+      setTableDraft({ cardId: card.id, markdown })
+      setNotice('表格已识别，预览确认后再写入卡片。')
     } catch (reason) {
       setOperationError(`表格识别失败：${errorMessage(reason)}`)
     } finally {
       setTableBusy(false)
     }
+  }
+
+  const recognizeSelectedTable = () => recognizeTableFor(selectedCard)
+
+  // 卡片带摘录图且 AI 已配置时，标注右键菜单才有「识别表格」。
+  const canRecognizeTable = (annotation: Annotation) =>
+    Boolean(aiReady && cardsById[annotation.card_id]?.excerpt_image)
+
+  const recognizeTableForAnnotation = (annotation: Annotation) => {
+    void recognizeTableFor(cardsById[annotation.card_id] ?? null)
+  }
+
+  /** 预览确认后落库：替换摘录或追加到笔记，两种写法都保留可回溯的原图。 */
+  const applyTableDraft = async (mode: 'replace' | 'append', markdown: string) => {
+    const cardId = tableDraft?.cardId
+    if (!cardId) return
+    const card = cardsById[cardId]
+    if (!card) throw new Error('卡片不存在，可能已被删除')
+    const nextExcerpt = mode === 'replace' ? markdown : card.excerpt
+    const nextNote = mode === 'append'
+      ? [card.user_note.trim(), markdown].filter(Boolean).join('\n\n')
+      : card.user_note
+    await updateCardContent({ id: card.id, question: card.question, excerpt: nextExcerpt, user_note: nextNote })
+    if (selectedAnnotation && selectedAnnotation.card_id === card.id) invalidateAnnotations(selectedAnnotation.page)
+    callbacksRef.current.onCardsChanged()
+    await loadCards()
+    setTableDraft(null)
+    setNotice(mode === 'replace'
+      ? '已用 Markdown 表格替换摘录，请核对表头与单元格。'
+      : '表格已追加到笔记，原摘录保留。')
   }
 
   const excerpts = useMemo(() => {
@@ -1948,8 +2000,18 @@ export function PdfWorkspace({
     }
   }
 
+  /** 改缩放：同步 scaleRef、落盘到本书记录，并更新「上次用过的比例」。 */
+  const applyScale = useCallback((next: number | ((previous: number) => number)) => {
+    const raw = typeof next === 'function' ? next(scaleRef.current) : next
+    const value = normalizeScale(raw)
+    scaleRef.current = value
+    setScale(value)
+    saveScale(document.id, value)
+  }, [document.id])
+
   const zoom = (delta: number) => {
-    setScale((previous) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round((previous + delta) * 10) / 10)))
+    // 保留 1 位小数：0.1 步进的按钮不会滚出 1.7000000000000002 这种值。
+    applyScale((previous) => Math.round((previous + delta) * 10) / 10)
   }
 
   /** 标题链接开关：偏好写入 localStorage，下次打开文档保持。 */
@@ -2079,7 +2141,7 @@ export function PdfWorkspace({
         zoom(action.delta)
         break
       case 'zoom-reset':
-        setScale(1)
+        applyScale(1)
         break
       case 'page':
         goToPage(currentPage + action.delta)
@@ -2203,6 +2265,7 @@ export function PdfWorkspace({
         <div className="pdf-tool-group" aria-label="标注工具">
           <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} onClick={() => setTool('select')} disabled={recallMode}>选择</button>
           <button type="button" className={tool === 'highlight' ? 'is-active' : ''} aria-pressed={tool === 'highlight'} onClick={() => setTool('highlight')} disabled={recallMode}>高亮</button>
+          <button type="button" data-testid="pdf-tool-underline" className={tool === 'underline' ? 'is-active' : ''} aria-pressed={tool === 'underline'} onClick={() => setTool('underline')} disabled={recallMode || firstPass} title={firstPass ? '粗读只标关键词，精读再划下划线' : '下划线：拖过一段文字，按行划线'}>下划线</button>
           <button type="button" className={tool === 'rectangle' ? 'is-active' : ''} aria-pressed={tool === 'rectangle'} onClick={() => setTool('rectangle')} disabled={recallMode || firstPass} title={firstPass ? '粗读只标关键词，精读再框选' : undefined}>矩形</button>
           <button type="button" className={tool === 'text' ? 'is-active' : ''} aria-pressed={tool === 'text'} onClick={() => setTool('text')} disabled={recallMode || firstPass} title={firstPass ? '粗读只标关键词，精读再拖选文字' : undefined}>文字</button>
           <button type="button" data-testid="pdf-search-open" onClick={openSearch} disabled={!pdf} title="全书搜索（⌘⇧F）">搜索</button>
@@ -2210,7 +2273,7 @@ export function PdfWorkspace({
 
         <div className="pdf-zoom-group" aria-label="缩放">
           <button type="button" onClick={() => zoom(-0.1)} disabled={scale <= MIN_SCALE} aria-label="缩小">−</button>
-          <button type="button" className="pdf-zoom-value" onClick={() => setScale(1)} title="恢复 100%">{Math.round(scale * 100)}%</button>
+          <button type="button" className="pdf-zoom-value" onClick={() => applyScale(1)} title="恢复 100%（缩放按本书记住）">{Math.round(scale * 100)}%</button>
           <button type="button" onClick={() => zoom(0.1)} disabled={scale >= MAX_SCALE} aria-label="放大">+</button>
         </div>
 
@@ -2373,6 +2436,8 @@ export function PdfWorkspace({
                   onMove={handleMove}
                   onReveal={handleReveal}
                   onContextAction={handleContextAction}
+                  canRecognizeTable={canRecognizeTable}
+                  onRecognizeTable={recognizeTableForAnnotation}
                   notes={notesByPage[pageNumber] ?? EMPTY_NOTES}
                   searchRects={searchActive && searchActive.page === pageNumber ? searchActive.rects : undefined}
                   onNoteCreate={(anchorY) => void handleNoteCreate(pageNumber, anchorY)}
@@ -2400,7 +2465,13 @@ export function PdfWorkspace({
           {selectedAnnotation ? (
             <div className="pdf-selected-card">
               <div className="pdf-selected-meta">
-                <span>{selectedAnnotation.kind === 'rectangle' ? '矩形标注' : '高亮标注'}</span>
+                <span>{selectedAnnotation.kind === 'rectangle'
+                  ? '矩形标注'
+                  : selectedAnnotation.kind === 'underline'
+                    ? '下划线标注'
+                    : selectedAnnotation.kind === 'text'
+                      ? '文本标注'
+                      : '高亮标注'}</span>
                 <span>第 {selectedAnnotation.page} 页</span>
               </div>
               {/* 挖空未完成前不显示整段摘录，否则等于直接给答案。 */}
@@ -2535,6 +2606,7 @@ export function PdfWorkspace({
             <button type="button" className={tool === 'select' ? 'is-active' : ''} onClick={() => setTool('select')} disabled={recallMode} aria-pressed={tool === 'select'} title="套索选择"><MousePointer2 size={17} /><span>套索</span></button>
             <button type="button" className={tool === 'text' ? 'is-active' : ''} onClick={() => setTool('text')} disabled={recallMode || firstPass} aria-pressed={tool === 'text'} title={firstPass ? '粗读只标关键词，精读再拖选文字' : '文字选择：像 Word 一样拖选文字，可复制或建卡'}><Type size={17} /><span>文字</span></button>
             <button type="button" className={tool === 'highlight' ? 'is-active' : ''} onClick={() => setTool('highlight')} disabled={recallMode} aria-pressed={tool === 'highlight'} title="高亮颜色"><Highlighter size={17} /><span>颜色</span></button>
+            <button type="button" data-testid="pdf-dock-underline" className={tool === 'underline' ? 'is-active' : ''} onClick={() => setTool('underline')} disabled={recallMode || firstPass} aria-pressed={tool === 'underline'} title={firstPass ? '粗读只标关键词，精读再划下划线' : '下划线：拖过一段文字，按行划线'}><Underline size={17} /><span>划线</span></button>
             <button type="button" onClick={() => { if (selectedAnnotation) setTagTarget(selectedAnnotation.card_id) }} disabled={!selectedAnnotation} title="给选中标注的卡片加标签"><Tag size={17} /><span>标签</span></button>
             <button type="button" onClick={() => { if (selectedAnnotation) setLinkTarget(selectedAnnotation.card_id) }} disabled={!selectedAnnotation} title="把选中卡片关联到其他卡片"><Link2 size={17} /><span>链接</span></button>
             <button type="button" className={tool === 'rectangle' ? 'is-active' : ''} onClick={() => setTool('rectangle')} disabled={recallMode || firstPass} aria-pressed={tool === 'rectangle'} title={firstPass ? '粗读只标关键词，精读再框选' : '矩形框选'}><Square size={17} /><span>框架</span></button>
@@ -2599,11 +2671,11 @@ export function PdfWorkspace({
               </div>
               <div className="pdf-dock-menu-row">
                 <span>缩放</span>
-                <button type="button" onClick={() => zoom(-0.1)} disabled={scale <= MIN_SCALE}>−</button>
-                <button type="button" className="pdf-dock-scale" onClick={() => setScale(1)}>{Math.round(scale * 100)}%</button>
-                <button type="button" onClick={() => zoom(0.1)} disabled={scale >= MAX_SCALE}>+</button>
+                <button type="button" data-testid="pdf-dock-zoom-out" onClick={() => zoom(-0.1)} disabled={scale <= MIN_SCALE}>−</button>
+                <button type="button" data-testid="pdf-dock-zoom-value" className="pdf-dock-scale" onClick={() => applyScale(1)} title="点击恢复 100%；缩放按本书记住">{Math.round(scale * 100)}%</button>
+                <button type="button" data-testid="pdf-dock-zoom-in" onClick={() => zoom(0.1)} disabled={scale >= MAX_SCALE}>+</button>
               </div>
-              <button type="button" className="pdf-dock-menu-wide" onClick={() => { setScale(1); setDockMenuOpen(false) }}>恢复 100%</button>
+              <button type="button" className="pdf-dock-menu-wide" data-testid="pdf-dock-zoom-reset" onClick={() => { applyScale(1); setDockMenuOpen(false) }} title="恢复 100%，并记住这个比例">恢复 100%</button>
               <button
                 type="button"
                 className={`pdf-dock-menu-wide ${titleLinkEnabled ? 'is-active' : ''}`}
@@ -2659,6 +2731,15 @@ export function PdfWorkspace({
           cards={cardList}
           onClose={() => setLinkTarget(null)}
           onChanged={() => callbacksRef.current.onCardsChanged()}
+        />
+      )}
+
+      {tableDraft && cardsById[tableDraft.cardId] && (
+        <TableRecognizeDialog
+          card={cardsById[tableDraft.cardId]}
+          markdown={tableDraft.markdown}
+          onClose={() => setTableDraft(null)}
+          onApply={applyTableDraft}
         />
       )}
 
@@ -2880,7 +2961,7 @@ export function PdfWorkspace({
                     <p className="pdf-progress-empty" data-testid="report-rank-empty">今年还没有阅读记录，打开一本书就会开始计时。</p>
                   )}
                   <p className="pdf-rank-goal">
-                    再读 {booksToGoal(readingStats?.books.length ?? 0)} 本即可达成今年 {YEARLY_BOOK_GOAL} 本的目标。
+                    再读 {booksToGoal(readingStats?.books.length ?? 0, yearGoal)} 本即可达成今年 {yearGoal} 本的目标。
                   </p>
                 </div>
 

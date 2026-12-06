@@ -697,6 +697,104 @@ fn kind_rank(kind: &str) -> u8 {
     }
 }
 
+/// FTS5 的 trigram 分词器至少要 3 个字符才能 MATCH；1–2 字退回 LIKE（保住「熵」这类单字查询）。
+const FTS_MIN_CHARS: usize = 3;
+
+/// 把用户输入包成 FTS5 短语，避免 `AND` / `*` / `:` 被当成查询语法；引号按 FTS5 规则成对转义。
+fn fts_match_expression(needle: &str) -> String {
+    format!("\"{}\"", needle.replace('"', "\"\""))
+}
+
+/// 页内全文命中。use_fts 走 trigram 索引，否则走原来的 LIKE 全表扫。
+fn query_page_hits(
+    connection: &Connection,
+    needle: &str,
+    pattern: &str,
+    use_fts: bool,
+    cap: i64,
+) -> Result<Vec<GlobalHit>, String> {
+    let sql = if use_fts {
+        "SELECT p.document_id, d.title, p.page, p.text
+         FROM page_index p
+         JOIN documents d ON d.id = p.document_id
+         WHERE p.rowid IN (SELECT rowid FROM page_index_fts WHERE page_index_fts MATCH ?1)
+           AND d.id NOT IN (SELECT document_id FROM document_trash)
+           AND d.file_status = 'ready'
+         ORDER BY d.updated_at DESC, p.page ASC LIMIT ?2"
+    } else {
+        "SELECT p.document_id, d.title, p.page, p.text
+         FROM page_index p
+         JOIN documents d ON d.id = p.document_id
+         WHERE p.text LIKE ?1 ESCAPE '\\'
+           AND d.id NOT IN (SELECT document_id FROM document_trash)
+           AND d.file_status = 'ready'
+         ORDER BY d.updated_at DESC, p.page ASC LIMIT ?2"
+    };
+    let value = if use_fts { fts_match_expression(needle) } else { pattern.to_string() };
+    let mut statement = connection.prepare(sql).map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params![value, cap], |row| {
+            let document_id: String = row.get(0)?;
+            let document_title: String = row.get(1)?;
+            let page: u32 = row.get(2)?;
+            let text: String = row.get(3)?;
+            Ok(GlobalHit {
+                kind: "page".into(),
+                id: format!("{document_id}:{page}"),
+                title: format!("{document_title} · 第 {page} 页"),
+                snippet: match_snippet(&text, needle, 72),
+                document_id: Some(document_id),
+                notebook_id: None,
+                page: Some(page),
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
+/// 手写本页的 OCR 索引命中，同样是 FTS / LIKE 双通道。
+fn query_notebook_page_hits(
+    connection: &Connection,
+    needle: &str,
+    pattern: &str,
+    use_fts: bool,
+    cap: i64,
+) -> Result<Vec<GlobalHit>, String> {
+    let sql = if use_fts {
+        "SELECT npi.notebook_id, n.title, npi.page, npi.text
+         FROM notebook_page_index npi
+         JOIN notebooks n ON n.id = npi.notebook_id
+         WHERE npi.rowid IN (SELECT rowid FROM notebook_page_index_fts WHERE notebook_page_index_fts MATCH ?1)
+         ORDER BY n.updated_at DESC, npi.page ASC LIMIT ?2"
+    } else {
+        "SELECT npi.notebook_id, n.title, npi.page, npi.text
+         FROM notebook_page_index npi
+         JOIN notebooks n ON n.id = npi.notebook_id
+         WHERE npi.text LIKE ?1 ESCAPE '\\'
+         ORDER BY n.updated_at DESC, npi.page ASC LIMIT ?2"
+    };
+    let value = if use_fts { fts_match_expression(needle) } else { pattern.to_string() };
+    let mut statement = connection.prepare(sql).map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params![value, cap], |row| {
+            let notebook_id: String = row.get(0)?;
+            let notebook_title: String = row.get(1)?;
+            let page: u32 = row.get(2)?;
+            let text: String = row.get(3)?;
+            Ok(GlobalHit {
+                kind: "page".into(),
+                id: format!("{notebook_id}:{page}"),
+                title: format!("{notebook_title} · 第 {page} 页"),
+                snippet: match_snippet(&text, needle, 72),
+                document_id: None,
+                notebook_id: Some(notebook_id),
+                page: Some(page),
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
+}
+
 pub fn search_global(
     connection: &Connection,
     query: &str,
@@ -808,69 +906,24 @@ pub fn search_global(
         hits.push(row);
     }
 
-    // 页内全文：只搜已建立索引的页（首次打开文档时后台抽取）。
-    let mut pages = connection
-        .prepare(
-            "SELECT p.document_id, d.title, p.page, p.text
-             FROM page_index p
-             JOIN documents d ON d.id = p.document_id
-             WHERE p.text LIKE ?1 ESCAPE '\\'
-               AND d.id NOT IN (SELECT document_id FROM document_trash)
-               AND d.file_status = 'ready'
-             ORDER BY d.updated_at DESC, p.page ASC LIMIT ?2",
-        )
-        .map_err(|error| error.to_string())?;
-    let rows = pages
-        .query_map(rusqlite::params![pattern, cap], |row| {
-            let document_id: String = row.get(0)?;
-            let document_title: String = row.get(1)?;
-            let page: u32 = row.get(2)?;
-            let text: String = row.get(3)?;
-            Ok(GlobalHit {
-                kind: "page".into(),
-                id: format!("{document_id}:{page}"),
-                title: format!("{document_title} · 第 {page} 页"),
-                snippet: match_snippet(&text, needle, 72),
-                document_id: Some(document_id),
-                notebook_id: None,
-                page: Some(page),
-            })
-        })
-        .map_err(|error| error.to_string())?;
-    for row in rows.flatten() {
-        hits.push(row);
-    }
+    // 页内全文：够 3 个字走 FTS5 trigram；短词或 FTS 语法异常时退回 LIKE，保证不漏。
+    let use_fts = needle.chars().count() >= FTS_MIN_CHARS;
+    let page_hits = if use_fts {
+        query_page_hits(connection, needle, &pattern, true, cap)
+            .or_else(|_| query_page_hits(connection, needle, &pattern, false, cap))?
+    } else {
+        query_page_hits(connection, needle, &pattern, false, cap)?
+    };
+    hits.extend(page_hits);
 
     // 手写本页：OCR 索引（source 无需区分，识别过才有行）。
-    let mut notebook_pages = connection
-        .prepare(
-            "SELECT npi.notebook_id, n.title, npi.page, npi.text
-             FROM notebook_page_index npi
-             JOIN notebooks n ON n.id = npi.notebook_id
-             WHERE npi.text LIKE ?1 ESCAPE '\\'
-             ORDER BY n.updated_at DESC, npi.page ASC LIMIT ?2",
-        )
-        .map_err(|error| error.to_string())?;
-    let rows = notebook_pages
-        .query_map(rusqlite::params![pattern, cap], |row| {
-            let notebook_id: String = row.get(0)?;
-            let notebook_title: String = row.get(1)?;
-            let page: u32 = row.get(2)?;
-            let text: String = row.get(3)?;
-            Ok(GlobalHit {
-                kind: "page".into(),
-                id: format!("{notebook_id}:{page}"),
-                title: format!("{notebook_title} · 第 {page} 页"),
-                snippet: match_snippet(&text, needle, 72),
-                document_id: None,
-                notebook_id: Some(notebook_id),
-                page: Some(page),
-            })
-        })
-        .map_err(|error| error.to_string())?;
-    for row in rows.flatten() {
-        hits.push(row);
-    }
+    let notebook_page_hits = if use_fts {
+        query_notebook_page_hits(connection, needle, &pattern, true, cap)
+            .or_else(|_| query_notebook_page_hits(connection, needle, &pattern, false, cap))?
+    } else {
+        query_notebook_page_hits(connection, needle, &pattern, false, cap)?
+    };
+    hits.extend(notebook_page_hits);
 
     // 标签：只统计回收站之外的卡片，避免点进去空空如也。
     let mut tags = connection
@@ -917,6 +970,13 @@ pub fn search_global(
     });
 
     Ok(hits)
+}
+
+#[tauri::command]
+pub fn cleanup_orphan_index(
+    state: State<'_, AppState>,
+) -> Result<page_index::IndexCleanup, String> {
+    page_index::cleanup_orphans(&state)
 }
 
 #[tauri::command]
@@ -988,6 +1048,9 @@ pub struct NotebookPdfPage {
     pub width: u32,
     pub height: u32,
     pub base64: String,
+    /// 不可见文字层（可选）：OCR 行盒 + 文字，让导出的 PDF 可搜索。
+    #[serde(default)]
+    pub lines: Vec<pdf::PdfTextLine>,
 }
 
 /// 把若干页 JPEG 写成一个 PDF（A4，逐页全幅）。
@@ -1014,7 +1077,12 @@ pub fn save_notebook_pdf(
     let mut images = Vec::with_capacity(pages.len());
     for (index, page) in pages.iter().enumerate() {
         let jpeg = decode_base64(&page.base64, &format!("第 {} 页", index + 1))?;
-        images.push(pdf::PdfImagePage { width: page.width, height: page.height, jpeg });
+        images.push(pdf::PdfImagePage {
+            width: page.width,
+            height: page.height,
+            jpeg,
+            lines: page.lines.clone(),
+        });
     }
     let bytes = pdf::build_pdf(&images)?;
     if let Some(parent) = target.parent() {
@@ -1528,8 +1596,8 @@ mod tests {
         save_notebook_pdf(
             target.to_string_lossy().to_string(),
             vec![
-                NotebookPdfPage { width: 1, height: 1, base64: base64.into() },
-                NotebookPdfPage { width: 1, height: 1, base64: base64.into() },
+                NotebookPdfPage { width: 1, height: 1, base64: base64.into(), lines: Vec::new() },
+                NotebookPdfPage { width: 1, height: 1, base64: base64.into(), lines: Vec::new() },
             ],
         )
         .unwrap();
@@ -1540,17 +1608,42 @@ mod tests {
 
         let wrong = save_notebook_pdf(
             directory.join("notebook.png").to_string_lossy().to_string(),
-            vec![NotebookPdfPage { width: 1, height: 1, base64: base64.into() }],
+            vec![NotebookPdfPage { width: 1, height: 1, base64: base64.into(), lines: Vec::new() }],
         )
         .unwrap_err();
         assert!(wrong.contains(".pdf"));
 
         assert!(save_notebook_pdf(
             target.to_string_lossy().to_string(),
-            vec![NotebookPdfPage { width: 1, height: 1, base64: "坏数据".into() }]
+            vec![NotebookPdfPage { width: 1, height: 1, base64: "坏数据".into(), lines: Vec::new() }]
         )
         .is_err());
         assert!(save_notebook_pdf(target.to_string_lossy().to_string(), vec![]).is_err());
+
+        // 带文字层：命令层要把 lines 透传给 PDF 写入器。
+        let layered = directory.join("layered.pdf");
+        save_notebook_pdf(
+            layered.to_string_lossy().to_string(),
+            vec![NotebookPdfPage {
+                width: 1,
+                height: 1,
+                base64: base64.into(),
+                lines: vec![crate::pdf::PdfTextLine {
+                    text: "手写笔记".into(),
+                    x: 0.1,
+                    y: 0.2,
+                    width: 0.5,
+                    height: 0.05,
+                }],
+            }],
+        )
+        .unwrap();
+        let layered_text = std::fs::read_to_string(&layered).unwrap_or_else(|_| {
+            String::from_utf8_lossy(&std::fs::read(&layered).unwrap()).to_string()
+        });
+        assert!(layered_text.contains("/Subtype /Type0"), "缺 Type0 字体");
+        assert!(layered_text.contains("<624B51997B148BB0>"), "文字层没写入十六进制");
+
         let _ = std::fs::remove_dir_all(&directory);
     }
 

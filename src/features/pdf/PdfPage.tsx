@@ -22,6 +22,7 @@ import {
   extractTextFromLines,
   getCachedLines,
   isSparseTextLayer,
+  lineRectsInRect,
   linesFromTextContent,
 } from './pageText'
 import {
@@ -41,9 +42,11 @@ import {
   Quote,
   Square,
   StickyNote,
+  Table,
   Tag,
   Trash2,
   Type,
+  Underline,
   X,
   ZoomIn,
   ZoomOut,
@@ -55,7 +58,14 @@ import { PageTextLayer, type TextSelectionInfo } from './PageTextLayer'
 import { readTextSelection } from './textSelection'
 import { searchTitleLinks, type TitleLinkHit, type TitleLinkIndex } from './titleLink'
 
-export type PdfTool = 'select' | 'highlight' | 'rectangle' | 'ink' | 'text'
+export type PdfTool = 'select' | 'highlight' | 'underline' | 'rectangle' | 'ink' | 'text'
+
+/** 拖拽建卡时随卡片写入的标注。下划线按行落笔，所以可以带多块几何。 */
+export interface CreatedAnnotation {
+  kind: 'highlight' | 'rectangle' | 'underline'
+  /** 不传时由工作区用选区矩形兜底。 */
+  rects?: NormalizedBBox[]
+}
 
 /** 右键菜单里需要在工作区层执行的动作（工具、缩放、对话框、回忆会话）。 */
 export type PdfContextAction =
@@ -110,7 +120,7 @@ interface PdfPageProps {
     excerpt: string,
     ocrImage?: string,
     archiveImage?: string,
-    annotationKind?: 'highlight' | 'rectangle',
+    annotation?: CreatedAnnotation,
   ) => Promise<void>
   onMove: (annotation: Annotation, geometry: AnnotationGeometry, bbox: NormalizedBBox) => void
   onReveal: (annotationIds: string[]) => void
@@ -119,6 +129,9 @@ interface PdfPageProps {
   /** 橡皮一次可能擦掉多条，松手统一提交。 */
   onEraseInks: (ids: string[]) => void
   onContextAction: (action: PdfContextAction) => void
+  /** 该标注的卡片带摘录图且 AI 已配置时，右键菜单出现「识别表格」。 */
+  canRecognizeTable?: (annotation: Annotation) => boolean
+  onRecognizeTable?: (annotation: Annotation) => void
   /** 标题链接字典；null 表示功能关闭。 */
   titleLinkIndex: TitleLinkIndex | null
   onTitleLink: (hit: TitleLinkHit) => void
@@ -231,6 +244,8 @@ export function PdfPage({
   onEraseInk,
   onEraseInks,
   onContextAction,
+  canRecognizeTable,
+  onRecognizeTable,
   titleLinkIndex,
   onTitleLink,
   notes,
@@ -680,24 +695,30 @@ export function PdfPage({
     if (interaction.type === 'create') {
       const rect = interaction.rect
       if (rect.width * view.width >= 3 && rect.height * view.height >= 3) {
+        // 下划线按文字行落笔：多行选区得到多块几何，一行一条线；取不到文字时退回选区矩形。
+        const annotationFor = (sourceLines: OcrLine[] | null): CreatedAnnotation | undefined => {
+          if (tool !== 'underline') return undefined
+          const rects = sourceLines ? lineRectsInRect(sourceLines, rect) : []
+          return { kind: 'underline', rects: rects.length > 0 ? rects : [rect] }
+        }
         const fromLayer = extractTextFromLines(lines, rect)
         if (fromLayer) {
           // 文字层已就绪：直接取文字，零延迟建卡，不再调用 OCR。
           // 公式仍需要一张高清图，供可选的视觉模型转 LaTeX。
           const formula = looksLikeMathFormula(fromLayer)
           const crops = cropSelection(rect, formula)
-          onCreate(page, rect, fromLayer, crops.ocr, crops.archive)
+          onCreate(page, rect, fromLayer, crops.ocr, crops.archive, annotationFor(lines))
         } else {
           void page.getTextContent()
             .then((content) => {
               const excerpt = extractTextInRect(content, rect, view)
               // 文字层文本也可能来自公式版式：公式要多留一张高清图给可选的视觉模型。
               const crops = cropSelection(rect, !excerpt || looksLikeMathFormula(excerpt))
-              onCreate(page, rect, excerpt, crops.ocr, crops.archive)
+              onCreate(page, rect, excerpt, crops.ocr, crops.archive, annotationFor(linesFromTextContent(content, view)))
             })
             .catch(() => {
               const crops = cropSelection(rect)
-              onCreate(page, rect, '', crops.ocr, crops.archive)
+              onCreate(page, rect, '', crops.ocr, crops.archive, annotationFor(null))
             })
         }
       }
@@ -751,7 +772,7 @@ export function PdfPage({
     if (!page) return
     const crops = cropSelection(info.bbox, false)
     // 文字选区建卡不受当前工具限制，默认生成高亮标注。
-    onCreate(page, info.bbox, info.text, undefined, crops.archive, 'highlight')
+    onCreate(page, info.bbox, info.text, undefined, crops.archive, { kind: 'highlight' })
     clearTextSelection()
   }
 
@@ -803,9 +824,19 @@ export function PdfPage({
       const annotation = annotations.find((item) => item.id === annotationElement.dataset.annotationId)
       if (annotation) {
         const excerpt = excerpts[annotation.card_id] ?? ''
-        open(`${annotation.kind === 'rectangle' ? '矩形标注' : '高亮标注'} · 第 ${pageNumber} 页`, [
+        const kindLabel = annotation.kind === 'rectangle'
+          ? '矩形标注'
+          : annotation.kind === 'underline'
+            ? '下划线标注'
+            : annotation.kind === 'text'
+              ? '文本标注'
+              : '高亮标注'
+        open(`${kindLabel} · 第 ${pageNumber} 页`, [
           { id: 'annotation', items: [
             { id: 'copy', label: '复制摘录文字', icon: Copy, disabled: !excerpt, onSelect: () => void copyText(excerpt) },
+            ...(canRecognizeTable?.(annotation) && onRecognizeTable
+              ? [{ id: 'recognize-table', label: '识别表格…', icon: Table, onSelect: () => onRecognizeTable?.(annotation) }]
+              : []),
             { id: 'inspect', label: '在检查器中查看', icon: MousePointer2, onSelect: () => onSelect(annotation) },
           ] },
           { id: 'card', title: '关联卡片', items: [
@@ -849,6 +880,7 @@ export function PdfPage({
       { id: 'tool-select', label: '选择 / 移动标注', icon: MousePointer2, checked: tool === 'select', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'select' }) },
       { id: 'tool-text', label: '文字选择', icon: Type, checked: tool === 'text', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'text' }) },
       { id: 'tool-highlight', label: '高亮框选', icon: Highlighter, checked: tool === 'highlight', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'highlight' }) },
+      { id: 'tool-underline', label: '下划线', icon: Underline, checked: tool === 'underline', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'underline' }) },
       { id: 'tool-rectangle', label: '矩形框选', icon: Square, checked: tool === 'rectangle', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'rectangle' }) },
       { id: 'tool-ink', label: '手写墨迹', icon: PenLine, checked: tool === 'ink', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'ink' }) },
     ]
@@ -1014,6 +1046,28 @@ export function PdfPage({
                 <title>{excerpts[annotation.card_id] || '无文字摘录'}</title>
                 {annotation.geometry.rects.map((sourceRect, index) => {
                   const rect = toDisplayRect(clampRect(sourceRect), viewport, view)
+                  if (annotation.kind === 'underline') {
+                    const baseline = rect.top + rect.height
+                    return (
+                      <g key={`${annotation.id}-${index}`} className="pdf-underline-mark">
+                        {/* 透明矩形只负责命中与悬停反馈，线才是可见的下划线。 */}
+                        <rect
+                          x={rect.left}
+                          y={rect.top}
+                          width={rect.width}
+                          height={rect.height}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <line
+                          x1={rect.left}
+                          y1={baseline}
+                          x2={rect.left + rect.width}
+                          y2={baseline}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </g>
+                    )
+                  }
                   return (
                     <rect
                       key={`${annotation.id}-${index}`}
@@ -1030,6 +1084,15 @@ export function PdfPage({
 
             {interaction?.type === 'create' && (() => {
               const rect = toDisplayRect(interaction.rect, viewport, view)
+              if (tool === 'underline') {
+                const baseline = rect.top + rect.height
+                return (
+                  <g className="pdf-draft is-underline">
+                    <rect x={rect.left} y={rect.top} width={rect.width} height={rect.height} vectorEffect="non-scaling-stroke" />
+                    <line x1={rect.left} y1={baseline} x2={rect.left + rect.width} y2={baseline} vectorEffect="non-scaling-stroke" />
+                  </g>
+                )
+              }
               return <rect className={`pdf-draft is-${tool}`} x={rect.left} y={rect.top} width={rect.width} height={rect.height} vectorEffect="non-scaling-stroke" />
             })()}
 

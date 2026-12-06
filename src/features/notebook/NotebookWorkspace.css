@@ -695,6 +695,22 @@
   line-height: 1.65;
 }
 
+.notebook-export-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 12px;
+  color: #5d6b5c;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.notebook-export-check input {
+  margin-top: 2px;
+  accent-color: #5d7a5f;
+}
+
 .notebook-export-options {
   display: grid;
   grid-template-columns: 1fr 1fr;

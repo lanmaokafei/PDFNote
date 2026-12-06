@@ -261,11 +261,22 @@ export interface ExportImageFile {
   base64: string
 }
 
+export interface NotebookPdfTextLine {
+  text: string
+  /** 归一化 0–1，左上原点。 */
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface NotebookPdfPage {
   width: number
   height: number
   /** 不含 data: 前缀的 JPEG base64。 */
   base64: string
+  /** 可选：不可见文字层，让导出的 PDF 可搜索。 */
+  lines?: NotebookPdfTextLine[]
 }
 
 export async function saveNotebookPdf(destination: string, pages: NotebookPdfPage[]): Promise<string> {
@@ -703,6 +714,14 @@ export interface PageIndexStats {
   ocrPages: number
   notebooks: number
   notebookPages: number
+  /** 索引正文的 UTF-8 字节数。 */
+  indexBytes: number
+  notebookBytes: number
+}
+
+export interface IndexCleanup {
+  pages: number
+  notebookPages: number
 }
 
 export interface NotebookPageIndexState {
@@ -724,8 +743,16 @@ export async function saveNotebookPageIndex(
 }
 
 export async function pageIndexStats(): Promise<PageIndexStats> {
-  if (!isTauriRuntime()) return { documents: 0, pages: 0, ocrPages: 0, notebooks: 0, notebookPages: 0 }
+  if (!isTauriRuntime()) {
+    return { documents: 0, pages: 0, ocrPages: 0, notebooks: 0, notebookPages: 0, indexBytes: 0, notebookBytes: 0 }
+  }
   return invoke('page_index_stats')
+}
+
+/** 清掉指向已删除文档 / 手写本的孤儿索引（FTS 由触发器同步）。 */
+export async function cleanupOrphanIndex(): Promise<IndexCleanup> {
+  if (!isTauriRuntime()) return { pages: 0, notebookPages: 0 }
+  return invoke('cleanup_orphan_index')
 }
 
 

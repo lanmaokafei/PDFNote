@@ -122,6 +122,8 @@ export interface NotebookPdfPageImage {
   width: number
   height: number
   base64: string
+  /** 导出时按页 OCR 写入的不可见文字层。 */
+  lines?: Array<{ text: string; x: number; y: number; width: number; height: number }>
 }
 
 /** 单页 JPEG：PDF 用 DCTDecode 直接嵌入，不需要后端重新编码。 */

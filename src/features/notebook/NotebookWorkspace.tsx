@@ -37,7 +37,7 @@ import {
 } from '../../services/pdfnote'
 import { findInkHits, type InkHitCandidate } from '../pdf/inkErase'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
-import { saveExportFiles, saveNotebookPdf } from '../../services/pdfnote'
+import { recognizePageLines, saveExportFiles, saveNotebookPdf } from '../../services/pdfnote'
 import { renderNotebookPage, renderNotebookPages, renderNotebookPdfPages } from './notebookExport'
 import { pushUndo } from '../undo/undoStack'
 import { SizeControl } from '../ink/SizeControl'
@@ -58,6 +58,17 @@ const PAPER_OPTIONS: Array<{ value: PaperStyle; label: string }> = [
 ]
 
 const INK_COLORS = ['#2f3330', '#d94f3d', '#2f6f8f', '#3f7a4c', '#8a5cab']
+
+/** PDF 导出是否带不可见文字层（默认带）；OCR 逐页较慢，允许关掉。 */
+const PDF_TEXT_LAYER_KEY = 'pdfnote.notebook.pdfTextLayer'
+
+function readPdfTextLayerPreference(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(PDF_TEXT_LAYER_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
 function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason)
 }
@@ -335,6 +346,8 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
   const [exportOpen, setExportOpen] = useState(false)
   const [exportNotice, setExportNotice] = useState('')
   const [exportBusy, setExportBusy] = useState(false)
+  const [exportTextLayer, setExportTextLayer] = useState(readPdfTextLayerPreference)
+  const [exportProgress, setExportProgress] = useState('')
   const [activeLayerId, setActiveLayerId] = useState('')
   const [tool, setTool] = useState<'pen' | 'eraser'>('pen')
   const [color, setColor] = useState(INK_COLORS[0])
@@ -553,9 +566,37 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
     try {
       if (mode === 'pdf') {
         const images = renderNotebookPdfPages(pages, inks, notebook.paper, { visibleLayerIds })
+        let ocrFailed = 0
+        if (exportTextLayer) {
+          // 逐页跑 Apple Vision，把行盒写进 PDF 的不可见文字层；单页失败不阻断导出。
+          for (let index = 0; index < images.length; index += 1) {
+            setExportProgress(`识别文字 ${index + 1}/${images.length} 页…`)
+            try {
+              const lines = await recognizePageLines(`data:image/jpeg;base64,${images[index].base64}`)
+              images[index].lines = lines
+                .filter((line) => line.text.trim())
+                .map((line) => ({
+                  text: line.text,
+                  x: line.x,
+                  y: line.y,
+                  width: line.width,
+                  height: line.height,
+                }))
+            } catch {
+              ocrFailed += 1
+            }
+            // 让出一帧，进度文案才会在长任务里刷新。
+            await new Promise((resolve) => setTimeout(resolve, 0))
+          }
+        }
+        setExportProgress('写入 PDF…')
         await saveNotebookPdf(destination, images)
         setExportOpen(false)
-        setExportNotice(`已导出 ${images.length} 页 PDF：${destination}`)
+        setExportNotice([
+          `已导出 ${images.length} 页 PDF：${destination}`,
+          exportTextLayer ? '（含可搜索文字层）' : '',
+          ocrFailed > 0 ? `；${ocrFailed} 页文字识别失败，这些页仍可看图` : '',
+        ].join(''))
         return
       }
       const files = mode === 'page'
@@ -568,6 +609,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       setError(`导出失败：${errorMessage(reason)}`)
     } finally {
       setExportBusy(false)
+      setExportProgress('')
     }
   }
 
@@ -739,6 +781,24 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
               <button type="button" onClick={() => setExportOpen(false)} disabled={exportBusy} aria-label="关闭导出">×</button>
             </header>
             <p className="notebook-export-hint">按当前可见图层重绘为 PNG，导出不受缩放与滚动位置影响；隐藏图层不会出现在图里。</p>
+            <label className="notebook-export-check">
+              <input
+                type="checkbox"
+                data-testid="notebook-export-text-layer"
+                checked={exportTextLayer}
+                disabled={exportBusy}
+                onChange={(event) => {
+                  const next = event.target.checked
+                  setExportTextLayer(next)
+                  try {
+                    globalThis.localStorage?.setItem(PDF_TEXT_LAYER_KEY, next ? '1' : '0')
+                  } catch {
+                    // 隐私模式下只对本会话生效。
+                  }
+                }}
+              />
+              <span>PDF 带可搜索文字层（逐页 OCR，页数多会慢一些）</span>
+            </label>
             <div className="notebook-export-options">
               <button type="button" data-testid="notebook-export-page" onClick={() => void handleExport('page')} disabled={exportBusy}>
                 <strong>当前页</strong>
@@ -750,11 +810,11 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
               </button>
               <button type="button" data-testid="notebook-export-pdf" onClick={() => void handleExport('pdf')} disabled={exportBusy}>
                 <strong>整本 PDF</strong>
-                <span>{pages} 页 · A4 逐页、每页一张图</span>
+                <span>{pages} 页 · A4 逐页、每页一张图{exportTextLayer ? ' + 文字层' : ''}</span>
               </button>
             </div>
             <footer>
-              <span>{exportBusy ? '正在渲染…' : ''}</span>
+              <span>{exportBusy ? (exportProgress || '正在渲染…') : ''}</span>
               <button type="button" onClick={() => setExportOpen(false)} disabled={exportBusy}>关闭</button>
             </footer>
           </section>

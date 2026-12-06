@@ -1,6 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Database, X } from 'lucide-react'
-import { listDocuments, listNotebooks, pageIndexStats, type PageIndexStats } from '../../services/pdfnote'
+import {
+  cleanupOrphanIndex,
+  listDocuments,
+  listNotebooks,
+  pageIndexStats,
+  type PageIndexStats,
+} from '../../services/pdfnote'
 import type { Document, Notebook } from '../../domain/card'
 import {
   cancelIndexJob,
@@ -14,6 +20,12 @@ interface SearchIndexDialogProps {
   onClose: () => void
 }
 
+function formatIndexBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB'
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 /**
  * 全库搜索索引：先把每本文档的文本层抽一遍，可选把扫描页也 OCR 掉。
  * OCR 是逐页跑 Apple Vision，速度按页算，所以给了进度、取消和「只做文本层」的开关。
@@ -24,6 +36,8 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
   const [stats, setStats] = useState<PageIndexStats | null>(null)
   const [withOcr, setWithOcr] = useState(true)
   const [error, setError] = useState('')
+  const [cleanupBusy, setCleanupBusy] = useState(false)
+  const [cleanupNotice, setCleanupNotice] = useState('')
   const job = useSyncExternalStore(subscribeIndexJob, getIndexJobState)
   const running = job.status === 'running'
   const progress = job.progress
@@ -54,6 +68,23 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
     if (running) return
     setError('')
     void startIndexJob({ withOcr })
+  }
+
+  async function cleanup() {
+    if (cleanupBusy) return
+    setCleanupBusy(true)
+    setCleanupNotice('')
+    try {
+      const result = await cleanupOrphanIndex()
+      setStats(await pageIndexStats())
+      setCleanupNotice(result.pages + result.notebookPages === 0
+        ? '没有孤儿索引，无需清理。'
+        : `已清理 ${result.pages} 页文档索引、${result.notebookPages} 页手写本索引。`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setCleanupBusy(false)
+    }
   }
 
   const percent = progress && progress.total > 0
@@ -87,7 +118,26 @@ export function SearchIndexDialog({ onClose }: SearchIndexDialogProps) {
           <div><span>其中 OCR</span><strong>{stats ? stats.ocrPages : '—'}</strong></div>
           <div><span>手写本 / 页</span><strong>{stats ? `${stats.notebooks} / ${stats.notebookPages}` : '—'}</strong></div>
           <div><span>可建索引</span><strong>{documents.filter((doc) => doc.file_status === 'ready').length + notebooks.length}</strong></div>
+          <div>
+            <span>索引文本</span>
+            <strong data-testid="search-index-bytes">
+              {stats ? formatIndexBytes(stats.indexBytes + stats.notebookBytes) : '—'}
+            </strong>
+          </div>
         </div>
+
+        <div className="index-cleanup">
+          <small>全文检索用 FTS5，倒排另占少量空间；恢复备份后会自动重建。孤儿索引指已删除文档 / 手写本留下的行。</small>
+          <button
+            type="button"
+            onClick={() => void cleanup()}
+            disabled={running || cleanupBusy}
+            data-testid="search-index-cleanup"
+          >
+            {cleanupBusy ? '清理中…' : '清理孤儿索引'}
+          </button>
+        </div>
+        {cleanupNotice && <p className="index-cleanup-notice" role="status" data-testid="search-index-cleanup-result">{cleanupNotice}</p>}
 
         <label className="index-option">
           <input

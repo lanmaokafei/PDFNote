@@ -244,14 +244,18 @@ export function isSparseTextLayer(lines: OcrLine[]): boolean {
   return textLayerCoverage(lines) < 0.04
 }
 
-/** Build an excerpt from cached lines instead of running OCR for every drag. */
-export function extractTextFromLines(lines: OcrLine[], rect: NormalizedBBox): string {
-  const hits = lines.filter((line) =>
-    line.x <= rect.x + rect.width
+function intersectingLines(lines: OcrLine[], rect: NormalizedBBox): OcrLine[] {
+  return lines.filter((line) =>
+    line.text.trim().length > 0
+    && line.x <= rect.x + rect.width
     && line.x + line.width >= rect.x
     && line.y <= rect.y + rect.height
     && line.y + line.height >= rect.y,
   )
+}
+
+/** 把同一视觉行的多个 run 归并：y 相近算一行。 */
+function groupRows(hits: OcrLine[]): OcrLine[][] {
   hits.sort((a, b) => a.y - b.y || a.x - b.x)
   const rows: OcrLine[][] = []
   for (const line of hits) {
@@ -261,8 +265,36 @@ export function extractTextFromLines(lines: OcrLine[], rect: NormalizedBBox): st
     else rows.push([line])
   }
   return rows
+}
+
+/** Build an excerpt from cached lines instead of running OCR for every drag. */
+export function extractTextFromLines(lines: OcrLine[], rect: NormalizedBBox): string {
+  return groupRows(intersectingLines(lines, rect))
     .map((row) => row.sort((a, b) => a.x - b.x).map((line) => line.text.trim()).join(' '))
     .join('\n')
     .replace(/[\t ]+/g, ' ')
     .trim()
+}
+
+/**
+ * 选区覆盖的每一行文字盒（归一化，已裁剪到选区内）。
+ * 下划线标注按行落笔：一行一条线，多行选区不会只在最底部画一条。
+ */
+export function lineRectsInRect(lines: OcrLine[], rect: NormalizedBBox): NormalizedBBox[] {
+  const right = rect.x + rect.width
+  const bottom = rect.y + rect.height
+  return groupRows(intersectingLines(lines, rect))
+    .map((row) => {
+      const left = Math.max(rect.x, Math.min(...row.map((line) => line.x)))
+      const top = Math.max(rect.y, Math.min(...row.map((line) => line.y)))
+      const rowRight = Math.min(right, Math.max(...row.map((line) => line.x + line.width)))
+      const rowBottom = Math.min(bottom, Math.max(...row.map((line) => line.y + line.height)))
+      return {
+        x: left,
+        y: top,
+        width: Math.max(0, rowRight - left),
+        height: Math.max(0, rowBottom - top),
+      }
+    })
+    .filter((rect) => rect.width > 0.002 && rect.height > 0.002)
 }

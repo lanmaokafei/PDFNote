@@ -125,6 +125,10 @@ html[data-theme="dark"] .card-dialog header p,
 html[data-theme="dark"] .board-modal-intro,
 html[data-theme="dark"] .library-modal p,
 html[data-theme="dark"] .settings-dialog p,
+html[data-theme="dark"] .notebook-export-check {
+  color: var(--dk-text-soft);
+}
+
 html[data-theme="dark"] .notebook-export-hint {
   color: var(--dk-muted);
 }
@@ -155,6 +159,39 @@ html[data-theme="dark"] .card-ai-draft strong {
 html[data-theme="dark"] .card-ai-draft.is-selected {
   border-color: #3d5a41;
   background: #1d2a20;
+}
+
+html[data-theme="dark"] .card-ai-count {
+  border-color: var(--dk-line);
+  background: var(--dk-surface-2);
+}
+
+html[data-theme="dark"] .card-ai-count label,
+html[data-theme="dark"] .card-ai-count input {
+  color: var(--dk-text);
+}
+
+html[data-theme="dark"] .card-ai-count input {
+  border-color: var(--dk-line);
+  background: #19201a;
+}
+
+html[data-theme="dark"] .card-ai-count small {
+  color: var(--dk-text-soft);
+}
+
+html[data-theme="dark"] .card-table-draft label span {
+  color: var(--dk-text-soft);
+}
+
+html[data-theme="dark"] .card-table-draft textarea {
+  color: var(--dk-text);
+  border-color: var(--dk-line);
+  background: #19201a;
+}
+
+html[data-theme="dark"] .card-table-hint {
+  color: var(--dk-muted);
 }
 
 html[data-theme="dark"] .card-ai-message.is-user {
@@ -690,8 +727,48 @@ html[data-theme="dark"] .review-filter-banner button {
   background: #2a2418;
 }
 
+/* 文档封面：深色下换成低亮度同色系，标题反白；不再用浅色纸感封面破坏夜间界面。 */
+html[data-theme="dark"] .document-cover {
+  color: #cdd8c9;
+  background: linear-gradient(135deg, #232d25 0%, #1c251e 55%, #182019 100%);
+}
+
+html[data-theme="dark"] .document-cover::after {
+  border-color: #3a4a3c;
+  box-shadow: 0 0 0 18px rgba(58, 74, 60, .18), 0 0 0 36px rgba(58, 74, 60, .1);
+}
+
+html[data-theme="dark"] .document-cover-spine {
+  background: #7c9a80;
+  opacity: .65;
+}
+
+html[data-theme="dark"] .document-cover-index {
+  color: #7f9180;
+}
+
 html[data-theme="dark"] .document-cover-title {
-  color: #3f4f42;
+  color: #e6efe2;
+}
+
+html[data-theme="dark"] .document-cover-lines i {
+  background: #3d4d3f;
+}
+
+html[data-theme="dark"] .document-cover-loading {
+  color: #a3b7a0;
+  background: #1c251ed9;
+}
+
+html[data-theme="dark"] .document-file-status {
+  color: #cfe0cb;
+  background: #33443a;
+}
+
+html[data-theme="dark"] .document-file-status.is-missing,
+html[data-theme="dark"] .document-file-status.is-mismatch {
+  color: #f0b9a9;
+  background: #46302a;
 }
 
 html[data-theme="dark"] .mindmap-canvas {
@@ -1254,10 +1331,19 @@ html[data-theme="dark"] .index-summary p {
 }
 
 html[data-theme="dark"] .index-dialog header button,
-html[data-theme="dark"] .index-dialog footer button {
+html[data-theme="dark"] .index-dialog footer button,
+html[data-theme="dark"] .index-cleanup button {
   color: var(--dk-text);
   border-color: var(--dk-line);
   background: var(--dk-surface-2);
+}
+
+html[data-theme="dark"] .index-cleanup small {
+  color: var(--dk-muted);
+}
+
+html[data-theme="dark"] .index-cleanup-notice {
+  color: #a9c8a9;
 }
 
 html[data-theme="dark"] .index-error {

@@ -4,6 +4,7 @@ import type { OcrLine } from '../../services/pdfnote'
 import {
   extractTextFromLines,
   isSparseTextLayer,
+  lineRectsInRect,
   linesFromTextContent,
   normalizeLines,
   textLayerCoverage,
@@ -75,6 +76,41 @@ describe('extractTextFromLines', () => {
 
   it('returns an empty string when nothing intersects', () => {
     expect(extractTextFromLines(lines, { x: 0.8, y: 0.8, width: 0.1, height: 0.1 })).toBe('')
+  })
+})
+
+describe('lineRectsInRect', () => {
+  const lines = [
+    line('第一行文字', 0.1, 0.1, 0.4, 0.04),
+    line('第二行文字', 0.1, 0.3, 0.4, 0.04),
+  ]
+
+  it('returns one box per covered line, clipped to the selection', () => {
+    const rects = lineRectsInRect(lines, { x: 0.2, y: 0.05, width: 0.15, height: 0.35 })
+    expect(rects).toHaveLength(2)
+    expect(rects[0].x).toBeCloseTo(0.2)
+    expect(rects[0].width).toBeCloseTo(0.15)
+    expect(rects[1].y).toBeCloseTo(0.3)
+    expect(rects[1].height).toBeCloseTo(0.04)
+  })
+
+  it('skips lines outside the selection and blank lines', () => {
+    const rects = lineRectsInRect(
+      [...lines, line('   ', 0.1, 0.5, 0.4, 0.04)],
+      { x: 0, y: 0.28, width: 0.6, height: 0.1 },
+    )
+    expect(rects).toHaveLength(1)
+    expect(rects[0].y).toBeCloseTo(0.3)
+  })
+
+  it('merges runs that share a visual row', () => {
+    const rects = lineRectsInRect(
+      [line('信息', 0.1, 0.1, 0.1, 0.03), line('系统', 0.21, 0.101, 0.1, 0.03)],
+      { x: 0, y: 0, width: 1, height: 0.2 },
+    )
+    expect(rects).toHaveLength(1)
+    expect(rects[0].x).toBeCloseTo(0.1)
+    expect(rects[0].width).toBeCloseTo(0.21)
   })
 })
 

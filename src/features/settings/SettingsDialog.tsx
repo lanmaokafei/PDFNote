@@ -23,6 +23,13 @@ import {
   saveFsrsSettings,
   type FsrsSettings,
 } from '../review/fsrsSettings'
+import {
+  MAX_YEARLY_BOOK_GOAL,
+  MIN_YEARLY_BOOK_GOAL,
+  READING_GOAL_EVENT,
+  readYearlyBookGoal,
+  saveYearlyBookGoal,
+} from '../reading/readingStats'
 import './SettingsDialog.css'
 
 interface SettingsDialogProps {
@@ -53,6 +60,8 @@ export function SettingsDialog({ onClose, onSaved, onCheckUpdate }: SettingsDial
   const [appVersion, setAppVersion] = useState('')
   // 复习计划参数：即改即存，不跟 AI 配置一起走「保存」按钮。
   const [fsrs, setFsrs] = useState<FsrsSettings>(readFsrsSettings)
+  // 年度阅读目标：失焦或回车时落库，避免输入过程中每敲一位就写一次。
+  const [yearGoal, setYearGoal] = useState(String(readYearlyBookGoal()))
 
   useEffect(() => {
     let active = true
@@ -314,6 +323,35 @@ export function SettingsDialog({ onClose, onSaved, onCheckUpdate }: SettingsDial
                 <option value="light">浅色</option>
                 <option value="dark">深色</option>
               </select>
+            </label>
+          </div>
+        </section>
+
+        <section className="settings-fsrs" aria-label="阅读目标" data-testid="settings-reading">
+          <h3>阅读目标</h3>
+          <p className="settings-fsrs-intro">
+            学习报告里的「再读 N 本」按这个目标算；只影响展示，不改变阅读计时与排行。
+          </p>
+          <div className="settings-fsrs-grid">
+            <label>
+              <span>今年读几本</span>
+              <input
+                type="number"
+                min={MIN_YEARLY_BOOK_GOAL}
+                max={MAX_YEARLY_BOOK_GOAL}
+                value={yearGoal}
+                data-testid="settings-year-goal"
+                onChange={(event) => setYearGoal(event.target.value)}
+                onBlur={() => {
+                  const next = saveYearlyBookGoal(Number(yearGoal))
+                  setYearGoal(String(next))
+                  window.dispatchEvent(new CustomEvent(READING_GOAL_EVENT, { detail: next }))
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+                }}
+              />
+              <small>1–{MAX_YEARLY_BOOK_GOAL} 本，默认 12 本。</small>
             </label>
           </div>
         </section>

@@ -88,6 +88,7 @@ pub fn run() {
             commands::save_page_index,
             commands::list_page_index_pages,
             commands::page_index_stats,
+            commands::cleanup_orphan_index,
             commands::list_board_positions,
             commands::save_board_positions,
             commands::save_notebook_page_index,

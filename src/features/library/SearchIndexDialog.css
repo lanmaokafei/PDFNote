@@ -82,8 +82,40 @@
 }
 
 .index-stats > div:last-child { border-right: 0; }
+.index-stats > div:nth-child(3n) { border-right: 0; }
+.index-stats > div:nth-child(-n+3) { border-bottom: 1px solid #e2e8dc; }
 .index-stats span { display: block; color: #8a9585; font-size: 9.5px; }
 .index-stats strong { display: block; margin-top: 4px; color: #3c4b3e; font-family: Georgia, serif; font-size: 19px; font-weight: 400; }
+
+.index-cleanup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.index-cleanup small { flex: 1; min-width: 220px; color: #97a295; font-size: 10px; line-height: 1.6; }
+
+.index-cleanup button {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  border: 1px solid #dbe4d6;
+  border-radius: 7px;
+  color: #5d695a;
+  background: #fbfcf8;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.index-cleanup button:disabled { opacity: .5; cursor: not-allowed; }
+
+.index-cleanup-notice {
+  margin: 8px 0 0;
+  color: #5d7a5f;
+  font-size: 11px;
+}
 
 .index-option {
   display: grid;

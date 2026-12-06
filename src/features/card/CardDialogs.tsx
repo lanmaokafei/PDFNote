@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Card, CardLink } from '../../domain/card'
 import {
   askCard,
@@ -14,6 +14,13 @@ import {
   setCardTags,
 } from '../../services/pdfnote'
 import { buildLinkIndex, neighborsOf } from './backlinks'
+import {
+  MAX_QUESTION_COUNT,
+  MIN_QUESTION_COUNT,
+  normalizeQuestionCount,
+  readQuestionCount,
+  saveQuestionCount,
+} from './questionCount'
 import './CardDialogs.css'
 
 function errorMessage(reason: unknown): string {
@@ -528,13 +535,19 @@ export function AiGenerateDialog({ card, onClose, onCreate }: AiGenerateDialogPr
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // 数量偏好只决定「下一次出题」：首次打开按上次保存的值，改完点「重新出题」生效。
+  const [count, setCount] = useState(() => readQuestionCount())
+  const countRef = useRef(count)
+  useEffect(() => {
+    countRef.current = count
+  }, [count])
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (amount = countRef.current) => {
     setBusy(true)
     setError('')
     setDrafts(null)
     try {
-      const items = await generateCardQuestions(card.id, 4)
+      const items = await generateCardQuestions(card.id, normalizeQuestionCount(amount))
       setDrafts(items)
       setSelected(new Set(items.map((_, index) => index)))
     } catch (reason) {
@@ -574,13 +587,30 @@ export function AiGenerateDialog({ card, onClose, onCreate }: AiGenerateDialogPr
       wide
       footer={(
         <>
-          <button type="button" onClick={() => void load()} disabled={busy}>重新出题</button>
+          <button type="button" onClick={() => void load(count)} disabled={busy}>重新出题</button>
           <button type="button" onClick={() => void create()} disabled={busy || selected.size === 0} data-testid="ai-generate-create">
             {busy ? '处理中…' : `创建 ${selected.size} 张卡`}
           </button>
         </>
       )}
     >
+      <div className="card-ai-count">
+        <label>
+          <span>出题数量</span>
+          <input
+            type="number"
+            min={MIN_QUESTION_COUNT}
+            max={MAX_QUESTION_COUNT}
+            step={1}
+            value={count}
+            data-testid="ai-generate-count"
+            disabled={busy}
+            onChange={(event) => setCount(saveQuestionCount(Number(event.target.value)))}
+          />
+          <span>道</span>
+        </label>
+        <small>1–{MAX_QUESTION_COUNT} 道；改完点「重新出题」按新数量生成。</small>
+      </div>
       {busy && <span className="card-dialog-empty">正在出题…</span>}
       {error && <p className="card-dialog-error">{error}</p>}
       {drafts && drafts.length === 0 && <span className="card-dialog-empty">没有生成可用的题目。</span>}
@@ -606,6 +636,96 @@ export function AiGenerateDialog({ card, onClose, onCreate }: AiGenerateDialogPr
           ))}
         </div>
       )}
+    </DialogShell>
+  )
+}
+
+interface TableRecognizeDialogProps {
+  card: Card
+  markdown: string
+  onClose: () => void
+  /** 用户在预览里确认后写入：替换摘录或追加到笔记。 */
+  onApply: (mode: 'replace' | 'append', markdown: string) => Promise<void>
+}
+
+/**
+ * 表格识别结果先预览再落库。
+ *
+ * 识别是一次模型调用，结果可能错行错列；直接覆盖摘录会丢原文，所以这里给可编辑的
+ * Markdown 预览，并区分「替换摘录」和「追加到笔记」两种写法。
+ */
+export function TableRecognizeDialog({ card, markdown, onClose, onApply }: TableRecognizeDialogProps) {
+  const [text, setText] = useState(markdown)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function apply(mode: 'replace' | 'append') {
+    if (busy) return
+    const value = text.trim()
+    if (!value) {
+      setError('内容为空，先补一点表格内容再写入。')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await onApply(mode, value)
+      onClose()
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <DialogShell
+      eyebrow="AI TABLE"
+      title="识别为 Markdown 表格"
+      description={cardTitle(card)}
+      onClose={onClose}
+      wide
+      footer={(
+        <>
+          <button type="button" onClick={onClose} disabled={busy} data-testid="table-recognize-cancel">取消</button>
+          <button
+            type="button"
+            onClick={() => void apply('append')}
+            disabled={busy || !text.trim()}
+            data-testid="table-recognize-append"
+          >
+            {busy ? '处理中…' : '追加到笔记'}
+          </button>
+          <button
+            type="button"
+            className="is-primary"
+            onClick={() => void apply('replace')}
+            disabled={busy || !text.trim()}
+            data-testid="table-recognize-replace"
+          >
+            {busy ? '处理中…' : '替换摘录'}
+          </button>
+        </>
+      )}
+    >
+      <div className="card-table-draft" data-testid="table-recognize-dialog">
+        <label>
+          <span>Markdown（可直接改）</span>
+          <textarea
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            rows={12}
+            spellCheck={false}
+            data-testid="table-recognize-textarea"
+            disabled={busy}
+          />
+        </label>
+        <p className="card-table-hint">
+          「替换摘录」会覆盖卡片当前文字；「追加到笔记」保留原文，把表格附在笔记末尾。
+          原图仍在，识别错了可以重来。
+        </p>
+      </div>
+      {error && <p className="card-dialog-error">{error}</p>}
     </DialogShell>
   )
 }

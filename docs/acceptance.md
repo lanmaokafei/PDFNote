@@ -1,11 +1,36 @@
 # 验收记录
 
-日期：2026-12-03（最近一次补充 0.75–0.78）  
+日期：2026-12-07（最近一次补充 0.79 批次）  
 平台：macOS 26（arm64），Node 22.22、Rust 1.99、Tauri 2.12
 
 > 说明：下方「自动化验证」大表是 0.12–0.34 时期的历史记录，行序为当时倒序；
 > 0.35 之后各版本不再逐行回填（避免与当版文档重复），改为在每版发布时记录到对应主题文档，
 > 这里只补最近四个版本的可复核结论。
+
+## 0.79 批次：下划线、缩略图、FTS5、缩放记忆、表格预览、深色封面、手写本文字层（待发布）
+
+基线：0.78.0 + 本次改动。单测 **356**（45 files）、Rust **159 + 3 ignored**、回归脚本 **67 个 STEP**。
+
+| 范围 | 命令 | 结果 |
+| --- | --- | --- |
+| 下划线工具 / 按行几何 / 渲染 | `STEP=underline` | 预置两行下划线渲染出 2 条线 + 2 个命中区；拖过正文两行后建卡 `annotation.kind=underline`、几何拆成 2 块、摘录 `"PDFNote test page\nline two"`；草稿清理；切回高亮仍建 `highlight` 卡 |
+| 下划线数据语义 | `cargo test --lib underline_annotation` | kind 落库、两块几何保留、`style` 一并存下；非法 kind 仍被 `validate_annotation` 拒绝 |
+| 缩略图虚拟列表 | `STEP=thumbnails THUMB_PAGES=24` | 24 页只挂载 8 行、占位高 4560px；滚到底挂载 17–24；用「更多 → 跳页」跳到 24 后侧栏自动滚过去并高亮；点击第 2 页页码与高亮同步；关闭后消失 |
+| 单页退化路径 | `STEP=thumbnails` | 1 页挂载 1 行，点击仍停在第 1 页 |
+| 周边不受影响 | `STEP=textlayer` / `STEP=context` / `STEP=recall RECALL_SEED=1` | 三项无 problems；文字层、右键菜单、回忆遮挡行为不变 |
+| AI 出题数量 | `STEP=ai-dialogs` | 首次按默认 4 请求；改成 6 后「重新出题」传 6；`localStorage.pdfnote.ai.questionCount = 6`；建卡仍正常 |
+| 年度目标可配 | `STEP=section-progress`、`node scripts/settings-smoke.mjs` | 广播 `pdfnote:reading-goal` 后「再读 11 本」变「再读 19 本 / 20 本目标」；设置里 20 落库、999 夹到 100、回车保存 |
+| 页内全文 FTS5（schema v22） | `cargo test --lib page_index` | 中文子串走 MATCH、2 字退回 LIKE、更新后旧词失效、DELETE + 重插同步、v21 → v22 迁移回填、孤儿清理；`migration_creates_current_schema` 断言两张 FTS 表存在 |
+| 30k 页性能 | `cargo test --release --lib fts_query_stays_under_100ms -- --ignored --nocapture` | 100 本 × 300 页合成库，20 次查询 **P95 = 16.9ms**（阈值 100ms） |
+| 索引弹窗规模 / 清理 | `STEP=library-index SCAN=1` | 正文字节数显示；点「清理孤儿索引」调用命令并提示「没有孤儿索引」；索引完成后大小刷新 |
+| PDF 缩放记忆 | `STEP=zoom-memory` | 新书 100%；两次放大到 120% 并落盘 `pdfnote.pdf.scale.doc1=1.2`；整页刷新重开仍 120%；点「恢复 100%」再刷新仍 100% |
+| 表格识别预览 | `AI_READY=1 STEP=table-recognize` | 标注右键菜单出现「识别表格」；预览阶段不动卡片；取消不写；「追加到笔记」保留摘录；「替换摘录」写入 Markdown |
+| 深色封面 | `STEP=dark-shots` | 资料库封面改为低亮度同色系，标题 `#e6efe2`、标题与书脊/装饰线均可见 |
+| 手写本 PDF 文字层 | `STEP=notebook`、`cargo test --lib pdf::` | 导出选项默认勾选；每页 `lines` 1 行「手写笔记」；PDF 含 Type0 + Identity-H + ToUnicode、`3 Tr`、中文十六进制；命令层透传 lines；PDFKit `findString("能量工厂")=1`、不存在的词=0 |
+| 类型 / 单测 / Lint / 构建 | `npx tsc -b`、`npx vitest run`、`npx oxlint`、`npm run build` | 0 错误；356 通过；0 warning；构建通过 |
+
+> `STEP=canvas` 要带 `CANVAS_PREF=none`：mock 默认预置了 `main` 偏好，缺参数会按偏好打开 main，不是失败。
+> 按 `CANVAS_PREF=none STEP=canvas CARD_COUNT=3` 跑为全绿。
 
 ## 近期版本（0.75–0.78）
 

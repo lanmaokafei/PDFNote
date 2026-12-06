@@ -29,6 +29,25 @@ const fsrsSaved = await page.evaluate(() => localStorage.getItem('pdfnote.fsrs')
 if (!fsrsSaved?.includes('0.95')) problems.push(`复习参数没有保存：${fsrsSaved}`)
 await page.locator('[data-testid="fsrs-retention"]').selectOption('0.9')
 
+// 阅读目标：1–100 本，回车/失焦保存；非法输入夹紧到范围。
+const yearGoal = page.locator('[data-testid="settings-year-goal"]')
+if (await yearGoal.count() !== 1) problems.push('缺少年度阅读目标输入框')
+else {
+  await yearGoal.fill('20')
+  await yearGoal.press('Enter')
+  await page.waitForTimeout(300)
+  const goalSaved = await page.evaluate(() => localStorage.getItem('pdfnote.reading.yearGoal'))
+  if (goalSaved !== '20') problems.push(`年度目标没有保存：${goalSaved}`)
+  await yearGoal.fill('999')
+  await yearGoal.press('Enter')
+  await page.waitForTimeout(300)
+  const clamped = await yearGoal.inputValue()
+  if (clamped !== '100') problems.push(`年度目标没有夹到 100：${clamped}`)
+  await yearGoal.fill('12')
+  await yearGoal.press('Enter')
+  await page.waitForTimeout(200)
+}
+
 // 非 Tauri 环境应显示明确错误，而不是空白或崩溃
 const statusText = await page.locator('.settings-dialog').innerText()
 if (!statusText.includes('桌面应用中运行')) problems.push('浏览器环境未提示需要桌面应用')

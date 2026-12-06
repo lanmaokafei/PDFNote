@@ -1676,6 +1676,64 @@ mod tests {
     }
 
     #[test]
+    fn underline_annotation_keeps_per_line_geometry() {
+        let (directory, state) = test_state();
+        {
+            let database = state.db().unwrap();
+            database
+                .execute(
+                    "INSERT INTO documents (id, title, stored_path, content_hash, created_at, updated_at)
+                     VALUES ('doc-underline', '划线教材', 'pdfs/underline.pdf', 'underline-hash', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+                    [],
+                )
+                .unwrap();
+        }
+        let first_line = NormalizedBBox { x: 0.1, y: 0.20, width: 0.42, height: 0.03 };
+        let second_line = NormalizedBBox { x: 0.1, y: 0.24, width: 0.30, height: 0.03 };
+        let card = create_card(
+            &state,
+            CreateCardInput {
+                source_ref: Some(crate::models::SourceRef {
+                    document_id: "doc-underline".into(),
+                    page: 1,
+                    bbox: NormalizedBBox { x: 0.1, y: 0.20, width: 0.42, height: 0.07 },
+                }),
+                excerpt: "两行文字".into(),
+                user_note: String::new(),
+                question: String::new(),
+                parent_id: None,
+                sort_order: 0,
+                excerpt_image: None,
+                link_aliases: None,
+                annotation: Some(AnnotationInput {
+                    kind: "underline".into(),
+                    geometry: AnnotationGeometry { rects: vec![first_line.clone(), second_line] },
+                    style: serde_json::json!({ "color": "#4f7e5d" }),
+                }),
+                canvas_id: None,
+                x: None,
+                y: None,
+            },
+        )
+        .unwrap();
+        let annotations = list_annotations(&state, "doc-underline".into(), vec![1]).unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].card_id, card.id);
+        assert_eq!(annotations[0].kind, "underline");
+        // 下划线按行落笔：一块几何对应一行，不能压成一条大矩形。
+        assert_eq!(annotations[0].geometry.rects.len(), 2);
+        assert_eq!(annotations[0].style["color"], "#4f7e5d");
+
+        let unsupported = validate_annotation(&AnnotationInput {
+            kind: "scribble".into(),
+            geometry: AnnotationGeometry { rects: vec![first_line] },
+            style: serde_json::json!({}),
+        });
+        assert_eq!(unsupported.unwrap_err(), "unsupported annotation kind");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn moves_card_subtree_between_canvases() {
         let (_directory, state) = test_state();
         let target = canvases::create_canvas(&state, crate::models::CreateMindmapCanvasInput {

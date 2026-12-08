@@ -512,6 +512,11 @@ pub struct CreateLayerInput {
     pub scope: String,
     pub owner_id: String,
     pub name: String,
+    /// 撤销恢复时指定原 id / 顺序；普通新建不传。
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub sort_order: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -532,6 +537,9 @@ pub struct CreateNotebookInkInput {
     pub layer_id: String,
     pub bbox: NormalizedBBox,
     pub style: serde_json::Value,
+    /// 撤销恢复时指定原 id；普通落笔不传。
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -343,6 +343,37 @@
   cursor: pointer;
 }
 
+.notebook-undo-group {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid #e2e6dc;
+  border-radius: 8px;
+  background: #f4f6ef;
+}
+
+.notebook-undo-group button {
+  width: 28px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  color: #6f7a6c;
+  background: transparent;
+  cursor: pointer;
+}
+
+.notebook-undo-group button:hover:not(:disabled) {
+  color: #3c5638;
+  background: #e7eedf;
+}
+
+.notebook-undo-group button:disabled {
+  opacity: .38;
+  cursor: not-allowed;
+}
+
 .notebook-layer-toggle {
   display: inline-flex;
   align-items: center;

@@ -11,7 +11,9 @@ import {
   NotebookPen,
   PenLine,
   Plus,
+  Redo2,
   Trash2,
+  Undo2,
 } from 'lucide-react'
 import type {
   CreateNotebookInkInput,
@@ -39,7 +41,7 @@ import { findInkHits, type InkHitCandidate } from '../pdf/inkErase'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { recognizePageLines, saveExportFiles, saveNotebookPdf } from '../../services/pdfnote'
 import { renderNotebookPage, renderNotebookPages, renderNotebookPdfPages } from './notebookExport'
-import { pushUndo } from '../undo/undoStack'
+import { pushUndo, redoLast, undoLast, undoState, UNDO_CHANGED_EVENT } from '../undo/undoStack'
 import { SizeControl } from '../ink/SizeControl'
 import { readSizePreference, saveSizePreference } from '../ink/size'
 import './NotebookWorkspace.css'
@@ -348,6 +350,9 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
   const [exportBusy, setExportBusy] = useState(false)
   const [exportTextLayer, setExportTextLayer] = useState(readPdfTextLayerPreference)
   const [exportProgress, setExportProgress] = useState('')
+  const [undoInfo, setUndoInfo] = useState(undoState)
+  const [undoBusy, setUndoBusy] = useState(false)
+  const noticeTimer = useRef<number | null>(null)
   const [activeLayerId, setActiveLayerId] = useState('')
   const [tool, setTool] = useState<'pen' | 'eraser'>('pen')
   const [color, setColor] = useState(INK_COLORS[0])
@@ -370,6 +375,17 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
   const [layerDraft, setLayerDraft] = useState('')
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const sentinelRef = useRef<HTMLDivElement | null>(null)
+
+  // 撤销栈是应用级的：这里只订阅深度与标签，给顶部按钮用。
+  useEffect(() => {
+    const sync = () => setUndoInfo(undoState())
+    sync()
+    window.addEventListener(UNDO_CHANGED_EVENT, sync)
+    return () => {
+      window.removeEventListener(UNDO_CHANGED_EVENT, sync)
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+    }
+  }, [])
 
   const activeLayer = layers.find((layer) => layer.id === activeLayerId) ?? null
   const visibleLayerIds = useMemo(
@@ -427,6 +443,26 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       const created = await createLayer('notebook', notebook.id)
       setLayers((current) => [...current, created])
       setActiveLayerId(created.id)
+      pushUndo({
+        label: '新建图层',
+        undo: async () => {
+          await deleteLayer(created.id)
+          setLayers((current) => current.filter((item) => item.id !== created.id))
+          setInks((current) => current.filter((ink) => ink.layer_id !== created.id))
+          setActiveLayerId((current) => (
+            current === created.id ? (layers.at(-1)?.id ?? '') : current
+          ))
+        },
+        redo: async () => {
+          // 指定原 id / 顺序：后续笔迹重做仍能引用这个图层。
+          const again = await createLayer('notebook', notebook.id, created.name, {
+            id: created.id,
+            sortOrder: created.sort_order,
+          })
+          setLayers((current) => [...current, again])
+          setActiveLayerId(again.id)
+        },
+      })
     } catch (reason) {
       setError(errorMessage(reason))
     }
@@ -441,7 +477,32 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
     }
   }
 
+  /** 改名可撤销；显隐 / 锁定是视图状态，不进撤销栈。 */
+  async function renameLayer(layer: Layer, raw: string) {
+    const name = raw.trim()
+    setRenamingLayer(null)
+    if (!name || name === layer.name) return
+    try {
+      const updated = await updateLayer(layer.id, { name })
+      setLayers((current) => current.map((item) => (item.id === updated.id ? updated : item)))
+      pushUndo({
+        label: '重命名图层',
+        undo: async () => {
+          const back = await updateLayer(layer.id, { name: layer.name })
+          setLayers((current) => current.map((item) => (item.id === back.id ? back : item)))
+        },
+        redo: async () => {
+          const again = await updateLayer(layer.id, { name })
+          setLayers((current) => current.map((item) => (item.id === again.id ? again : item)))
+        },
+      })
+    } catch (reason) {
+      setError(errorMessage(reason))
+    }
+  }
+
   async function removeLayer(layer: Layer) {
+    const removedInks = inks.filter((ink) => ink.layer_id === layer.id)
     try {
       await deleteLayer(layer.id)
       setLayers((current) => current.filter((item) => item.id !== layer.id))
@@ -449,7 +510,44 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       if (activeLayerId === layer.id) {
         const next = layers.find((item) => item.id !== layer.id)
         setActiveLayerId(next?.id ?? '')
-      }      setConfirmDelete(null)
+      }
+      setConfirmDelete(null)
+
+      // 删层会带走墨迹，必须可撤销：按原 id / 顺序重建图层与每一笔，旧笔迹引用仍有效。
+      pushUndo({
+        label: '删除图层',
+        undo: async () => {
+          let again = await createLayer('notebook', notebook.id, layer.name, {
+            id: layer.id,
+            sortOrder: layer.sort_order,
+          })
+          if (again.visible !== layer.visible || again.locked !== layer.locked) {
+            again = await updateLayer(again.id, { visible: layer.visible, locked: layer.locked })
+          }
+          const restored: NotebookInk[] = []
+          for (const ink of removedInks) {
+            restored.push(await createNotebookInk({
+              id: ink.id,
+              notebook_id: ink.notebook_id,
+              page: ink.page,
+              layer_id: again.id,
+              bbox: ink.bbox,
+              style: ink.style,
+            }))
+          }
+          setLayers((current) => [...current, again])
+          setInks((current) => [...current, ...restored])
+          setActiveLayerId(again.id)
+        },
+        redo: async () => {
+          await deleteLayer(layer.id)
+          setLayers((current) => current.filter((item) => item.id !== layer.id))
+          setInks((current) => current.filter((ink) => ink.layer_id !== layer.id))
+          setActiveLayerId((current) => (
+            current === layer.id ? (layers.find((item) => item.id !== layer.id)?.id ?? '') : current
+          ))
+        },
+      })
     } catch (reason) {
       setError(errorMessage(reason))
     }
@@ -547,6 +645,44 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
     return best
   }
 
+  function flashNotice(text: string) {
+    setExportNotice(text)
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => {
+      setExportNotice('')
+      noticeTimer.current = null
+    }, 2400)
+  }
+
+  /** 顶部撤销/重做按钮：与 ⌘Z 共用应用级撤销栈。 */
+  async function runUndo() {
+    if (undoBusy) return
+    setUndoBusy(true)
+    setError('')
+    try {
+      const label = await undoLast()
+      flashNotice(label ? `已撤销：${label}` : '没有可撤销的操作')
+    } catch (reason) {
+      setError(`撤销失败：${errorMessage(reason)}`)
+    } finally {
+      setUndoBusy(false)
+    }
+  }
+
+  async function runRedo() {
+    if (undoBusy) return
+    setUndoBusy(true)
+    setError('')
+    try {
+      const label = await redoLast()
+      flashNotice(label ? `已重做：${label}` : '没有可重做的操作')
+    } catch (reason) {
+      setError(`重做失败：${errorMessage(reason)}`)
+    } finally {
+      setUndoBusy(false)
+    }
+  }
+
   async function handleExport(mode: 'page' | 'all' | 'pdf') {
     if (exportBusy) return
     const page = mode === 'page' ? currentVisiblePage() : 0
@@ -624,6 +760,28 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
         <div className="notebook-editor-title">
           <strong>{notebook.title}</strong>
           <span>{inks.length} 笔 · {layers.length} 个图层</span>
+        </div>
+        <div className="notebook-undo-group">
+          <button
+            type="button"
+            data-testid="notebook-undo"
+            onClick={() => void runUndo()}
+            disabled={undoBusy || undoInfo.undoDepth === 0}
+            title={undoInfo.undoLabel ? `撤销：${undoInfo.undoLabel}（⌘Z）` : '没有可撤销的操作（⌘Z）'}
+            aria-label="撤销"
+          >
+            <Undo2 size={15} strokeWidth={1.9} />
+          </button>
+          <button
+            type="button"
+            data-testid="notebook-redo"
+            onClick={() => void runRedo()}
+            disabled={undoBusy || undoInfo.redoDepth === 0}
+            title={undoInfo.redoLabel ? `重做：${undoInfo.redoLabel}（⇧⌘Z）` : '没有可重做的操作（⇧⌘Z）'}
+            aria-label="重做"
+          >
+            <Redo2 size={15} strokeWidth={1.9} />
+          </button>
         </div>
         <label className="notebook-paper">
           <span>纸样</span>
@@ -705,14 +863,10 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
                       className="notebook-layer-rename"
                       value={layerDraft}
                       onChange={(event) => setLayerDraft(event.target.value)}
-                      onBlur={() => {
-                        void patchLayer(layer, { name: layerDraft })
-                        setRenamingLayer(null)
-                      }}
+                      onBlur={() => void renameLayer(layer, layerDraft)}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter') {
-                          void patchLayer(layer, { name: layerDraft })
-                          setRenamingLayer(null)
+                          void renameLayer(layer, layerDraft)
                         }
                         if (event.key === 'Escape') setRenamingLayer(null)
                       }}

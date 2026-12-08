@@ -612,9 +612,23 @@ export async function listLayers(scope: LayerScope, ownerId: string): Promise<La
   return invoke('list_layers', { scope, ownerId })
 }
 
-export async function createLayer(scope: LayerScope, ownerId: string, name = ''): Promise<Layer> {
+export async function createLayer(
+  scope: LayerScope,
+  ownerId: string,
+  name = '',
+  /** 撤销恢复：指定原 id / 顺序，保证旧笔迹的 layer_id 继续有效。 */
+  options: { id?: string; sortOrder?: number } = {},
+): Promise<Layer> {
   desktopOnly()
-  return invoke('create_layer', { input: { scope, owner_id: ownerId, name } })
+  return invoke('create_layer', {
+    input: {
+      scope,
+      owner_id: ownerId,
+      name,
+      ...(options.id ? { id: options.id } : {}),
+      ...(options.sortOrder !== undefined ? { sort_order: options.sortOrder } : {}),
+    },
+  })
 }
 
 export async function updateLayer(

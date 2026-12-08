@@ -175,8 +175,26 @@ pub fn create_layer(state: &AppState, input: CreateLayerInput) -> Result<Layer, 
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())?;
-    let id = Uuid::new_v4().to_string();
-    let fallback = format!("图层 {}", next_order + 1);
+    // 撤销恢复允许指定原 id 与 sort_order，保证旧笔迹的 layer_id 仍然有效。
+    let id = match input.id.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => {
+            let valid = value.len() <= 64
+                && value.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+            if !valid {
+                return Err("图层 id 不合法".into());
+            }
+            let exists: bool = transaction
+                .query_row("SELECT EXISTS(SELECT 1 FROM layers WHERE id = ?1)", params![value], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            if exists {
+                return Err("图层 id 已存在".into());
+            }
+            value.to_string()
+        }
+        None => Uuid::new_v4().to_string(),
+    };
+    let sort_order = input.sort_order.unwrap_or(next_order);
+    let fallback = format!("图层 {}", sort_order + 1);
     transaction
         .execute(
             "INSERT INTO layers (id, scope, owner_id, name, visible, locked, sort_order, created_at)
@@ -186,7 +204,7 @@ pub fn create_layer(state: &AppState, input: CreateLayerInput) -> Result<Layer, 
                 input.scope,
                 input.owner_id,
                 if name.is_empty() { fallback.as_str() } else { name },
-                next_order,
+                sort_order,
                 now()
             ],
         )
@@ -324,7 +342,23 @@ pub fn create_notebook_ink(
     if !layer_ok {
         return Err("layer does not belong to this notebook".into());
     }
-    let id = Uuid::new_v4().to_string();
+    let id = match input.id.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => {
+            let valid = value.len() <= 64
+                && value.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+            if !valid {
+                return Err("墨迹 id 不合法".into());
+            }
+            let exists: bool = transaction
+                .query_row("SELECT EXISTS(SELECT 1 FROM notebook_inks WHERE id = ?1)", params![value], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            if exists {
+                return Err("墨迹 id 已存在".into());
+            }
+            value.to_string()
+        }
+        None => Uuid::new_v4().to_string(),
+    };
     let timestamp = now();
     transaction
         .execute(
@@ -420,6 +454,7 @@ mod tests {
                 layer_id: layer.id.clone(),
                 bbox: bbox(),
                 style: json!({ "color": "#d94f3d", "width": 0.003, "points": [[0.1, 0.1], [0.2, 0.2]] }),
+                id: None,
             },
         )
         .unwrap();
@@ -434,6 +469,8 @@ mod tests {
                 scope: "notebook".into(),
                 owner_id: created.id.clone(),
                 name: "草稿".into(),
+                id: None,
+                sort_order: None,
             },
         )
         .unwrap();
@@ -464,6 +501,7 @@ mod tests {
                 layer_id: layer.id,
                 bbox: bbox(),
                 style: json!({ "points": [[0.1, 0.1]] }),
+                id: None,
             },
         )
         .unwrap();
@@ -509,6 +547,86 @@ mod tests {
     }
 
     #[test]
+    fn create_layer_restores_explicit_id_and_order() {
+        let (_directory, state) = test_state();
+        let created = notebook(&state);
+        let restored = create_layer(
+            &state,
+            CreateLayerInput {
+                scope: "notebook".into(),
+                owner_id: created.id.clone(),
+                name: "恢复层".into(),
+                id: Some("layer-restore-1".into()),
+                sort_order: Some(7),
+            },
+        )
+        .unwrap();
+        assert_eq!(restored.id, "layer-restore-1");
+        assert_eq!(restored.sort_order, 7);
+        assert_eq!(restored.name, "恢复层");
+
+        let duplicate = create_layer(
+            &state,
+            CreateLayerInput {
+                scope: "notebook".into(),
+                owner_id: created.id.clone(),
+                name: "重复".into(),
+                id: Some("layer-restore-1".into()),
+                sort_order: None,
+            },
+        )
+        .unwrap_err();
+        assert!(duplicate.contains("已存在"));
+
+        let invalid = create_layer(
+            &state,
+            CreateLayerInput {
+                scope: "notebook".into(),
+                owner_id: created.id,
+                name: "非法".into(),
+                id: Some("坏 id".into()),
+                sort_order: None,
+            },
+        )
+        .unwrap_err();
+        assert!(invalid.contains("不合法"));
+    }
+
+    #[test]
+    fn create_ink_restores_explicit_id() {
+        let (_directory, state) = test_state();
+        let created = notebook(&state);
+        let layer = list_layers(&state, "notebook".into(), created.id.clone()).unwrap()[0].clone();
+        let restored = create_notebook_ink(
+            &state,
+            CreateNotebookInkInput {
+                notebook_id: created.id.clone(),
+                page: 1,
+                layer_id: layer.id,
+                bbox: bbox(),
+                style: json!({ "points": [[0.1, 0.1]] }),
+                id: Some("ink-restore-1".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(restored.id, "ink-restore-1");
+
+        let duplicate = create_notebook_ink(
+            &state,
+            CreateNotebookInkInput {
+                notebook_id: created.id,
+                page: 1,
+                layer_id: restored.layer_id,
+                bbox: bbox(),
+                style: json!({ "points": [] }),
+                id: Some("ink-restore-1".into()),
+            },
+        )
+        .unwrap_err();
+        assert!(duplicate.contains("已存在"));
+    }
+
+    #[test]
     fn ink_rejects_foreign_layer_and_bad_page() {
         let (_directory, state) = test_state();
         let first = notebook(&state);
@@ -522,6 +640,7 @@ mod tests {
                 layer_id: foreign.id,
                 bbox: bbox(),
                 style: json!({ "points": [] }),
+                id: None,
             },
         )
         .unwrap_err();
@@ -536,6 +655,7 @@ mod tests {
                 layer_id: layer.id,
                 bbox: bbox(),
                 style: json!({}),
+                id: None,
             },
         )
         .unwrap_err();

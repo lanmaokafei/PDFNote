@@ -393,13 +393,13 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       const input = args?.input ?? {}
       const order = layerState.filter((item) => item.owner_id === input.owner_id).length
       const layer = {
-        id: `layer-${layerState.length + 1}`,
+        id: input.id || `layer-${layerState.length + 1}`,
         scope: input.scope ?? 'notebook',
         owner_id: input.owner_id,
         name: input.name || `图层 ${order + 1}`,
         visible: true,
         locked: false,
-        sort_order: order,
+        sort_order: input.sort_order ?? order,
         created_at: '2026-11-08T00:00:00.000Z',
       }
       layerState.push(layer)
@@ -450,7 +450,7 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
     create_notebook_ink: (args) => {
       const input = args?.input ?? {}
       const ink = {
-        id: `nink-${notebookInkState.length + 1}`,
+        id: input.id || `nink-${notebookInkState.length + 1}`,
         notebook_id: input.notebook_id,
         page: input.page ?? 1,
         layer_id: input.layer_id,
@@ -4557,11 +4557,32 @@ if (process.env.STEP === 'notebook') {
   if (afterFirst !== 1) problems.push(`第一笔没有落库：${afterFirst}`)
   if ((await page.locator('.notebook-page').first().locator('path').count()) < 1) problems.push('第一笔没有渲染')
 
+  // 撤销 / 重做：落笔一步，按钮与 ⌘Z 共用同一个栈。
+  if (await page.locator('[data-testid="notebook-undo"]').isDisabled()) problems.push('落笔后撤销按钮应可用')
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(500)
+  if ((await page.evaluate(() => window.__notebookInkState.length)) !== 0) problems.push('撤销后笔迹没有删除')
+  if ((await page.locator('[data-testid="notebook-redo"]').isDisabled())) problems.push('撤销后重做按钮应可用')
+  await page.locator('[data-testid="notebook-redo"]').click()
+  await page.waitForTimeout(500)
+  if ((await page.evaluate(() => window.__notebookInkState.length)) !== 1) problems.push('重做后笔迹没有恢复')
+
   // 新图层 → 第二笔画进新层
   await page.locator('.notebook-layers header button').click()
   await page.waitForTimeout(350)
   if ((await page.locator('.notebook-layer').count()) !== 2) problems.push('没有新增图层')
   const secondLayerId = await page.locator('.notebook-layer').nth(1).getAttribute('data-layer-id')
+
+  // 新建图层也可撤销；重做必须还原同一个 id，否则后续笔迹会引用到不存在的图层。
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(500)
+  if ((await page.locator('.notebook-layer').count()) !== 1) problems.push('撤销新建图层后列表没减少')
+  await page.locator('[data-testid="notebook-redo"]').click()
+  await page.waitForTimeout(500)
+  if ((await page.locator('.notebook-layer').count()) !== 2) problems.push('重做新建图层后列表没恢复')
+  const restoredLayerId = await page.locator('.notebook-layer').nth(1).getAttribute('data-layer-id')
+  if (restoredLayerId !== secondLayerId) problems.push(`重做新建图层没有保留 id：${restoredLayerId} vs ${secondLayerId}`)
+
   if (!(await drawStroke(0.42))) problems.push('第二笔没有画布')
   const afterSecond = await page.evaluate(() => window.__notebookInkState.map((ink) => ink.layer_id))
   if (afterSecond[1] !== secondLayerId) problems.push(`第二笔没有写进新图层：${afterSecond[1]} vs ${secondLayerId}`)
@@ -4603,6 +4624,43 @@ if (process.env.STEP === 'notebook') {
   }
   const afterErase = await page.evaluate(() => window.__notebookInkState.length)
   if (afterErase !== 1) problems.push(`橡皮后应剩 1 笔：${afterErase}`)
+
+  // 删除图层 → 撤销恢复图层与墨迹 → 重做再删 → 再撤销，最终保留内容。
+  const deletedLayerId = await page.locator('.notebook-layer').nth(1).getAttribute('data-layer-id')
+  await page.locator('.notebook-layer').nth(1).locator('button[title="删除图层"]').click()
+  await page.locator('.notebook-layer-confirm button.is-danger').click()
+  await page.waitForTimeout(500)
+  if ((await page.locator('.notebook-layer').count()) !== 1) problems.push('删除图层后列表没减少')
+  if ((await page.evaluate(() => window.__notebookInkState.length)) !== 0) problems.push('删除图层后墨迹没清掉')
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(900)
+  if ((await page.locator('.notebook-layer').count()) !== 2) problems.push('撤销删层后图层没恢复')
+  if ((await page.evaluate(() => window.__notebookInkState.length)) !== 1) problems.push('撤销删层后墨迹没恢复')
+  const restoredDeletedId = await page.locator('.notebook-layer').nth(1).getAttribute('data-layer-id')
+  if (restoredDeletedId !== deletedLayerId) problems.push(`撤销删层没有保留 id：${restoredDeletedId} vs ${deletedLayerId}`)
+  const restoredInkIds = await page.evaluate(() => window.__notebookInkState.map((ink) => ink.id))
+  if (!restoredInkIds.includes('nink-2')) problems.push(`撤销删层没有恢复原墨迹 id：${JSON.stringify(restoredInkIds)}`)
+  await page.locator('[data-testid="notebook-redo"]').click()
+  await page.waitForTimeout(700)
+  if ((await page.locator('.notebook-layer').count()) !== 1) problems.push('重做删层后图层没删掉')
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(900)
+  if ((await page.locator('.notebook-layer').count()) !== 2) problems.push('二次撤销后图层没恢复')
+
+  // 图层改名也可撤销。
+  const firstName = await page.locator('.notebook-layer-name span').first().innerText()
+  await page.locator('.notebook-layer-name').first().dblclick()
+  await page.locator('.notebook-layer-rename').fill('改名图层')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(400)
+  if (!(await page.locator('.notebook-layer-name span').first().innerText()).includes('改名图层')) {
+    problems.push('图层改名没有生效')
+  }
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(500)
+  if (!(await page.locator('.notebook-layer-name span').first().innerText()).includes(firstName)) {
+    problems.push('撤销改名没有恢复原名')
+  }
 
   // 纸样切换
   await page.locator('.notebook-paper select').selectOption('grid')

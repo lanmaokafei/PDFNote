@@ -627,6 +627,20 @@ html[data-theme="dark"] .notebook-layers header {
   border-color: var(--dk-line-soft);
 }
 
+html[data-theme="dark"] .notebook-undo-group {
+  border-color: var(--dk-line);
+  background: var(--dk-surface-2);
+}
+
+html[data-theme="dark"] .notebook-undo-group button {
+  color: var(--dk-text-soft);
+}
+
+html[data-theme="dark"] .notebook-undo-group button:hover:not(:disabled) {
+  color: var(--dk-text);
+  background: #2a342b;
+}
+
 /* ---------- 设置 ---------- */
 
 html[data-theme="dark"] .settings-section,

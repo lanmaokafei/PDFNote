@@ -190,6 +190,8 @@ mod tests {
                 scope: "canvas".into(),
                 owner_id: canvas_id.into(),
                 name: name.into(),
+                id: None,
+                sort_order: None,
             },
         )
         .unwrap()

@@ -305,4 +305,6 @@ export interface CreateNotebookInkInput {
   layer_id: string
   bbox: NormalizedBBox
   style: InkStyle
+  /** 撤销恢复时指定原 id；普通落笔不传。 */
+  id?: string
 }

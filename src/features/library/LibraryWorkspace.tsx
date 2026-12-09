@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { pushUndo } from '../undo/undoStack'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import {
   Copy,
   Database,
+  Download,
   FileText,
   FolderOpen,
   HardDrive,
@@ -21,6 +22,7 @@ import { getIndexJobState, subscribeIndexJob } from './indexJob'
 import { useContextMenu } from '../../ui/contextMenuCore'
 import {
   deleteDocument,
+  exportDocumentBundle,
   getBootstrapStatus,
   importDocument,
   listTrashedDocuments,
@@ -44,7 +46,7 @@ interface LibraryWorkspaceProps {
   focusSearchToken?: number
 }
 
-type BusyState = { kind: 'import' | 'verify' | 'relocate' | 'delete' | 'rename'; id?: string } | null
+type BusyState = { kind: 'import' | 'verify' | 'relocate' | 'delete' | 'rename' | 'export'; id?: string } | null
 
 function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason)
@@ -200,6 +202,25 @@ export function LibraryWorkspace({ onOpenDocument, onChanged, focusSearchToken =
     }
   }
 
+  async function handleExportDocument(document: Document) {
+    setError('')
+    try {
+      const destination = await save({
+        title: '导出单文档备份',
+        defaultPath: `${document.title} · 单文档备份.zip`,
+        filters: [{ name: 'PDFNote 单文档备份', extensions: ['zip'] }],
+      })
+      if (!destination) return
+      setBusy({ kind: 'export', id: document.id })
+      const result = await exportDocumentBundle(document.id, destination)
+      setNotice(`《${document.title}》已导出：${result.cards} 张卡片，可用「合并导入」恢复。`)
+    } catch (reason) {
+      setError(`导出单文档备份失败：${errorMessage(reason)}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   async function handleRelocate(document: Document) {
     setError('')
     try {
@@ -343,6 +364,7 @@ export function LibraryWorkspace({ onOpenDocument, onChanged, focusSearchToken =
         ] },
         { id: 'file', title: '文件', items: [
           { id: 'relocate', label: '重新定位 PDF…', icon: FolderOpen, disabled: !desktop, onSelect: () => void handleRelocate(document) },
+          { id: 'export-bundle', label: '导出单文档备份…', icon: Download, disabled: !desktop || busy !== null, onSelect: () => void handleExportDocument(document) },
           { id: 'refresh', label: '刷新资料库', icon: RefreshCw, onSelect: () => void refresh() },
           { id: 'import', label: '导入新 PDF…', icon: Plus, disabled: !desktop, onSelect: () => void handleImport() },
         ] },

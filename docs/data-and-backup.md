@@ -60,6 +60,17 @@ PDFNote-backup-YYYYMMDD-HHMMSS.zip
 
 导出前执行 WAL checkpoint，再使用 `VACUUM INTO` 生成数据库快照，保证备份中的 Card、标注、布局、FSRS 状态与审计日志来自同一时点。
 
+## 单文档备份（0.81）
+
+资料库文档右键「导出单文档备份…」会生成同样结构的 zip，只是：
+
+- `manifest.json` 多一个 `"scope": "document"`，`documents` 只列这一本；
+- 数据库快照在 `VACUUM INTO` 后裁掉其它文档、手写本、全局画布与全局统计（`review_daily` / `reading_daily`）；
+- `pdfs/` 只带这一本的副本。
+
+恢复仍走现有「合并导入」：按 `content_hash` 去重，卡片、标注、布局、索引随之导入。
+**单文档包不能覆盖恢复**（后端会拒绝），否则会把整库替换成只有一本书的快照。
+
 ## 导入语义
 
 导入先把 zip 解压到 `tmp/import-<uuid>/`，并完成以下校验，全部通过后才修改现有数据：

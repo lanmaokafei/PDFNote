@@ -126,6 +126,7 @@ pub fn run() {
             commands::purge_document,
             commands::purge_expired_document_trash,
             commands::export_backup,
+            commands::export_document_bundle,
             commands::import_backup,
             commands::auto_backup,
             commands::append_crash_log,

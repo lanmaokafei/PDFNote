@@ -2,7 +2,7 @@ use crate::{
     models::{document_from_row, now, BackupResult, Document, DOCUMENT_COLUMNS},
     state::AppState,
 };
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use std::{
     fs,
     io::Write,
@@ -14,6 +14,8 @@ const KEEP_AUTO_BACKUPS: usize = 5;
 
 struct Manifest {
     schema_version: u32,
+    /// `document` = 单文档包，只能合并导入；缺省 / `library` = 整库备份。
+    scope: String,
     documents: Vec<ManifestDocument>,
 }
 
@@ -142,12 +144,213 @@ pub fn export_backup(state: &AppState, destination_path: String) -> Result<Backu
     export_to(&state, &destination)
 }
 
+
+/// 只把某本文档及其卡片、标注、画布、索引打成一个合法的整库备份包。
+/// 恢复时不需要新格式：仍然走现有的「合并导入 / 覆盖恢复」。
+fn export_document_to(
+    state: &AppState,
+    document_id: &str,
+    destination: &Path,
+) -> Result<BackupResult, String> {
+    let connection = state.db()?;
+    let document = connection
+        .query_row(
+            &format!("SELECT {DOCUMENT_COLUMNS} FROM documents WHERE id = ?1"),
+            params![document_id],
+            document_from_row,
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "文档不存在".to_string())?;
+    let card_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM cards WHERE document_id = ?1",
+            params![document_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let schema_version: u32 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|error| error.to_string())?;
+    drop(connection);
+
+    let tmp_dir = state.data_dir.join("tmp");
+    let snapshot_path = tmp_dir.join(format!("document-{}.db", uuid::Uuid::new_v4()));
+    {
+        let connection = state.db()?;
+        connection
+            .pragma_update(None, "wal_checkpoint", "TRUNCATE")
+            .map_err(|error| error.to_string())?;
+        connection
+            .execute("VACUUM INTO ?1", params![snapshot_path.to_string_lossy()])
+            .map_err(|error| error.to_string())?;
+    }
+
+    let result = (|| -> Result<BackupResult, String> {
+        filter_snapshot_to_document(&snapshot_path, document_id)?;
+        let manifest = serde_json::json!({
+            "app": "pdfnote",
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "schema_version": schema_version,
+            "scope": "document",
+            "exported_at": now(),
+            "documents": [{
+                "id": document.id,
+                "title": document.title,
+                "stored_path": document.stored_path,
+                "content_hash": document.content_hash,
+                "file_size": document.file_size,
+            }],
+            "card_count": card_count,
+        });
+
+        let zip_file =
+            fs::File::create(destination).map_err(|error| format!("无法创建备份文件: {error}"))?;
+        let mut zip = ZipWriter::new(zip_file);
+        zip.add_directory("pdfs", SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        let pdf_path = state.data_dir.join(&document.stored_path);
+        if pdf_path.exists() {
+            let name = Path::new(&document.stored_path)
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or("非法的 PDF 文件名")?;
+            add_file_to_zip(&mut zip, &pdf_path, &format!("pdfs/{name}"), false)?;
+        }
+        add_file_to_zip(&mut zip, &snapshot_path, "data/pdfnote.db", true)?;
+        let manifest_bytes =
+            serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
+        zip.start_file("manifest.json", SimpleFileOptions::default())
+            .map_err(|error| error.to_string())?;
+        zip.write_all(&manifest_bytes)
+            .map_err(|error| error.to_string())?;
+        zip.finish().map_err(|error| error.to_string())?;
+
+        Ok(BackupResult {
+            path: destination.to_string_lossy().into_owned(),
+            documents: 1,
+            cards: card_count,
+        })
+    })();
+
+    let _ = fs::remove_file(&snapshot_path);
+    result
+}
+
+/// 在快照副本上裁掉其它文档与手写本；所有外键按「先子后父」顺序处理。
+fn filter_snapshot_to_document(snapshot: &Path, document_id: &str) -> Result<(), String> {
+    let connection =
+        rusqlite::Connection::open(snapshot).map_err(|error| error.to_string())?;
+    connection
+        .execute_batch("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;")
+        .map_err(|error| error.to_string())?;
+
+    let run = |sql: &str, id: Option<&str>| -> Result<(), String> {
+        match id {
+            Some(value) => connection.execute(sql, params![value]),
+            None => connection.execute(sql, []),
+        }
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    };
+
+    run(
+        "CREATE TEMP TABLE keep_cards AS SELECT id FROM cards WHERE document_id = ?1",
+        Some(document_id),
+    )?;
+    run(
+        "CREATE TEMP TABLE keep_canvases AS
+         SELECT id FROM mindmap_canvases WHERE document_id = ?1
+         UNION
+         SELECT DISTINCT canvas_id FROM mindmap_layout
+         WHERE card_id IN (SELECT id FROM keep_cards)",
+        Some(document_id),
+    )?;
+    run(
+        "CREATE TEMP TABLE keep_layers AS
+         SELECT id FROM layers WHERE scope = 'canvas'
+         AND owner_id IN (SELECT id FROM keep_canvases)",
+        None,
+    )?;
+
+    for sql in [
+        "DELETE FROM card_links WHERE source_card_id NOT IN (SELECT id FROM keep_cards)
+            OR target_card_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM card_tags WHERE card_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM annotations WHERE card_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM review_logs WHERE card_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM card_trash WHERE card_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM board_layout WHERE card_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM mindmap_layout WHERE card_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM mindmap_layer_members WHERE layer_id NOT IN (SELECT id FROM keep_layers)
+            OR card_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM canvas_inks WHERE canvas_id NOT IN (SELECT id FROM keep_canvases)
+            OR layer_id NOT IN (SELECT id FROM keep_layers)",
+        "UPDATE cards SET parent_id = NULL
+            WHERE parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM cards WHERE id NOT IN (SELECT id FROM keep_cards)",
+        "DELETE FROM layers WHERE id NOT IN (SELECT id FROM keep_layers)",
+        "DELETE FROM mindmap_canvases WHERE id NOT IN (SELECT id FROM keep_canvases)",
+        "DELETE FROM notebooks",
+        "DELETE FROM notebook_inks",
+        "DELETE FROM notebook_page_index",
+        "DELETE FROM review_daily",
+        "DELETE FROM reading_daily",
+    ] {
+        connection
+            .execute(sql, [])
+            .map_err(|error| error.to_string())?;
+    }
+
+    for table in [
+        "page_index",
+        "page_ocr",
+        "page_inks",
+        "page_notes",
+        "book_outline",
+        "book_analysis",
+        "document_readings",
+        "document_trash",
+    ] {
+        connection
+            .execute(
+                &format!("DELETE FROM {table} WHERE document_id <> ?1"),
+                params![document_id],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    connection
+        .execute("DELETE FROM documents WHERE id <> ?1", params![document_id])
+        .map_err(|error| error.to_string())?;
+    connection
+        .execute_batch("COMMIT; PRAGMA foreign_keys = ON;")
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub fn export_document_bundle(
+    state: &AppState,
+    document_id: String,
+    destination_path: String,
+) -> Result<BackupResult, String> {
+    let destination = PathBuf::from(&destination_path);
+    if !destination.is_absolute() {
+        return Err("需要绝对路径".into());
+    }
+    export_document_to(state, &document_id, &destination)
+}
+
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|error| format!("备份清单损坏: {error}"))?;
     if value.get("app").and_then(|v| v.as_str()) != Some("pdfnote") {
         return Err("这不是 PDFNote 备份包".into());
     }
+    let scope = value
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or("library")
+        .to_string();
     let schema_version = value
         .get("schema_version")
         .and_then(|v| v.as_u64())
@@ -185,6 +388,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     }
     Ok(Manifest {
         schema_version,
+        scope,
         documents,
     })
 }
@@ -896,6 +1100,9 @@ pub fn import_backup(
         let manifest_bytes =
             fs::read(staging.join("manifest.json")).map_err(|_| "备份缺少 manifest.json")?;
         let manifest = parse_manifest(&manifest_bytes)?;
+        if mode == "overwrite" && manifest.scope == "document" {
+            return Err("这是单文档备份，只能「合并导入」；覆盖恢复会清空整库。".into());
+        }
         verify_extracted(&state, &staging, &manifest)?;
         if mode == "overwrite" {
             import_overwrite(&state, &staging, &manifest)
@@ -1212,6 +1419,111 @@ mod tests {
             .unwrap();
         assert_eq!(cards, 1, "失败导入不能破坏现有数据");
         drop(database);
+        let _ = fs::remove_dir_all(&directory);
+    }
+    #[test]
+    fn document_bundle_keeps_only_selected_document() {
+        let (directory, state) = prepare_state();
+        let first_id: String = state
+            .db()
+            .unwrap()
+            .query_row("SELECT id FROM documents LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+
+        let second_pdf = directory.join("second.pdf");
+        fs::write(&second_pdf, b"%PDF-1.7 second document").unwrap();
+        let second = import_document(&state, second_pdf.to_string_lossy().to_string()).unwrap();
+        let bbox = NormalizedBBox { x: 0.2, y: 0.2, width: 0.2, height: 0.2 };
+        create_card(
+            &state,
+            CreateCardInput {
+                source_ref: Some(crate::models::SourceRef {
+                    document_id: second.id,
+                    page: 1,
+                    bbox,
+                }),
+                excerpt: "第二本卡片".into(),
+                user_note: String::new(),
+                question: String::new(),
+                parent_id: None,
+                sort_order: 0,
+                excerpt_image: None,
+                link_aliases: None,
+                annotation: None,
+                canvas_id: None,
+                x: None,
+                y: None,
+            },
+        )
+        .unwrap();
+
+        let bundle = directory.join("one-document.zip");
+        export_document_to(&state, &first_id, &bundle).unwrap();
+
+        let mut archive = ZipArchive::new(fs::File::open(&bundle).unwrap()).unwrap();
+        let mut manifest_text = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("manifest.json").unwrap(),
+            &mut manifest_text,
+        )
+        .unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
+        assert_eq!(manifest["documents"].as_array().unwrap().len(), 1);
+        assert_eq!(manifest["documents"][0]["id"], first_id);
+
+        let extracted = directory.join("bundle.db");
+        {
+            let mut entry = archive.by_name("data/pdfnote.db").unwrap();
+            let mut output = fs::File::create(&extracted).unwrap();
+            std::io::copy(&mut entry, &mut output).unwrap();
+        }
+        let connection = rusqlite::Connection::open(&extracted).unwrap();
+        let documents: i64 = connection
+            .query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))
+            .unwrap();
+        let cards: i64 = connection
+            .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
+            .unwrap();
+        let notebooks: i64 = connection
+            .query_row("SELECT COUNT(*) FROM notebooks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(documents, 1);
+        assert_eq!(cards, 1);
+        assert_eq!(notebooks, 0);
+        let excerpt: String = connection
+            .query_row("SELECT excerpt FROM cards", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(excerpt, "备份测试摘录");
+        let orphan: i64 = connection
+            .query_row("SELECT COUNT(*) FROM cards WHERE parent_id IS NOT NULL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(orphan, 0);
+        drop(connection);
+
+        // 恢复路径复用现有合并导入：单文档包也是合法备份。
+        let (target_dir, target_state) = test_state();
+        let rejected = import_backup(
+            &target_state,
+            bundle.to_string_lossy().to_string(),
+            "overwrite".into(),
+        )
+        .unwrap_err();
+        assert!(rejected.contains("单文档"));
+        let imported = import_backup(
+            &target_state,
+            bundle.to_string_lossy().to_string(),
+            "merge".into(),
+        )
+        .unwrap();
+        assert_eq!(imported.documents, 1);
+        assert_eq!(imported.cards, 1);
+        let target_cards: i64 = target_state
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM cards", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(target_cards, 1);
+        let _ = fs::remove_dir_all(&target_dir);
         let _ = fs::remove_dir_all(&directory);
     }
 }

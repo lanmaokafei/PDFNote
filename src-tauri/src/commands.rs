@@ -1327,6 +1327,15 @@ pub fn export_backup(
 }
 
 #[tauri::command(async)]
+pub fn export_document_bundle(
+    state: State<'_, AppState>,
+    document_id: String,
+    destination_path: String,
+) -> Result<models::BackupResult, String> {
+    backup::export_document_bundle(&state, document_id, destination_path)
+}
+
+#[tauri::command(async)]
 pub fn import_backup(
     state: State<'_, AppState>,
     source_path: String,

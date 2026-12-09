@@ -491,6 +491,11 @@ export async function exportBackup(destinationPath: string): Promise<BackupResul
   desktopOnly()
   return invoke('export_backup', { destinationPath })
 }
+/** 单文档备份：仍是整库备份格式，只是快照里只保留这本书；可直接走「合并导入」。 */
+export async function exportDocumentBundle(documentId: string, destinationPath: string): Promise<BackupResult> {
+  desktopOnly()
+  return invoke('export_document_bundle', { documentId, destinationPath })
+}
 export async function importBackup(sourcePath: string, mode: 'merge' | 'overwrite'): Promise<BackupResult> {
   desktopOnly()
   return invoke('import_backup', { sourcePath, mode })

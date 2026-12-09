@@ -349,6 +349,7 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
         id: `notebook-${notebookState.length + 1}`,
         title: input.title ?? '未命名',
         paper: input.paper ?? 'lined',
+        page_count: 4,
         created_at: timestamp,
         updated_at: timestamp,
       }
@@ -385,6 +386,52 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
         if (notebookInkState[i].notebook_id === id) notebookInkState.splice(i, 1)
       }
       return null
+    },
+    set_notebook_page_count: (args) => {
+      const notebook = notebookState.find((item) => item.id === args?.notebookId)
+      if (!notebook) throw new Error('notebook not found')
+      notebook.page_count = args?.count ?? notebook.page_count
+      return { ...notebook }
+    },
+    insert_notebook_page: (args) => {
+      const notebook = notebookState.find((item) => item.id === args?.notebookId)
+      if (!notebook) throw new Error('notebook not found')
+      const page = args?.page ?? 1
+      for (const ink of notebookInkState) {
+        if (ink.notebook_id === notebook.id && ink.page >= page) ink.page += 1
+      }
+      notebook.page_count += 1
+      return { ...notebook }
+    },
+    delete_notebook_page: (args) => {
+      const notebook = notebookState.find((item) => item.id === args?.notebookId)
+      if (!notebook) throw new Error('notebook not found')
+      const page = args?.page ?? 1
+      for (let i = notebookInkState.length - 1; i >= 0; i -= 1) {
+        const ink = notebookInkState[i]
+        if (ink.notebook_id === notebook.id && ink.page === page) notebookInkState.splice(i, 1)
+        else if (ink.notebook_id === notebook.id && ink.page > page) ink.page -= 1
+      }
+      notebook.page_count -= 1
+      return { ...notebook }
+    },
+    move_notebook_page: (args) => {
+      const notebook = notebookState.find((item) => item.id === args?.notebookId)
+      if (!notebook) throw new Error('notebook not found')
+      const from = args?.fromPage ?? 1
+      const to = args?.toPage ?? 1
+      for (const ink of notebookInkState) {
+        if (ink.notebook_id === notebook.id && ink.page === from) ink.page = 100000
+      }
+      for (const ink of notebookInkState) {
+        if (ink.notebook_id !== notebook.id) continue
+        if (from < to && ink.page > from && ink.page <= to) ink.page -= 1
+        else if (from > to && ink.page >= to && ink.page < from) ink.page += 1
+      }
+      for (const ink of notebookInkState) {
+        if (ink.notebook_id === notebook.id && ink.page === 100000) ink.page = to
+      }
+      return { ...notebook }
     },
     list_layers: (args) => layerState
       .filter((item) => item.scope === args?.scope && item.owner_id === args?.ownerId)
@@ -4600,6 +4647,86 @@ if (process.env.STEP === 'search') {
 }
 
 // STEP=notebook：手写本创建、无限页、多图层、隐藏、橡皮、纸样切换、删除。
+// STEP=notebook-pages：插页、删页、移动页与撤销。
+if (process.env.STEP === 'notebook-pages') {
+  await page.locator('.app-segment', { hasText: '笔记本' }).click()
+  await page.waitForSelector('.notebook-shelf', { timeout: 10000 })
+  await page.locator('.notebook-primary').click()
+  await page.locator('[data-testid="notebook-title"]').fill('页管理回归')
+  await page.locator('[data-testid="notebook-create"]').click()
+  await page.waitForSelector('.notebook-page', { timeout: 10000 })
+  await page.waitForTimeout(500)
+
+  const drawOn = async (index, offsetY) => {
+    const box = await page.locator('.notebook-page').nth(index).boundingBox()
+    if (!box) return false
+    const x = box.x + box.width * 0.3
+    const y = box.y + box.height * offsetY
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    for (let step = 1; step <= 8; step += 1) {
+      await page.mouse.move(x + step * 14, y + step * 4, { steps: 1 })
+    }
+    await page.mouse.up()
+    await page.waitForTimeout(400)
+    return true
+  }
+  const state = () => page.evaluate(() => ({
+    count: window.__notebookState[0]?.page_count ?? 0,
+    inks: window.__notebookInkState.map((ink) => ink.page).sort((a, b) => a - b),
+    indicator: document.querySelector('[data-testid="notebook-page-indicator"]')?.textContent ?? '',
+  }))
+
+  if ((await page.locator('.notebook-page').count()) !== 4) problems.push('初始页数不是 4')
+  if (!(await drawOn(0, 0.25))) problems.push('第一页画不了')
+
+  await page.locator('[data-testid="notebook-page-insert"]').click()
+  await page.waitForTimeout(600)
+  let current = await state()
+  if (current.count !== 5) problems.push(`插页后页数不对：${current.count}`)
+  if (!current.indicator.includes('2 / 5')) problems.push(`插页后当前页不对：${current.indicator}`)
+  if (!(await drawOn(1, 0.3))) problems.push('插入页画不了')
+  current = await state()
+  if (JSON.stringify(current.inks) !== '[1,2]') problems.push(`插页后墨迹页不对：${current.inks}`)
+
+  await page.locator('[data-testid="notebook-page-up"]').click()
+  await page.waitForTimeout(600)
+  current = await state()
+  if (!current.indicator.includes('1 / 5')) problems.push(`上移后当前页不对：${current.indicator}`)
+  if (JSON.stringify(current.inks) !== '[1,2]') problems.push(`上移后墨迹页不对：${current.inks}`)
+
+  await page.locator('[data-testid="notebook-page-delete"]').click()
+  await page.waitForSelector('[data-testid="notebook-page-confirm"]', { timeout: 3000 })
+  await page.locator('[data-testid="notebook-page-delete-confirm"]').click()
+  await page.waitForTimeout(700)
+  current = await state()
+  if (current.count !== 4) problems.push(`删页后页数不对：${current.count}`)
+  if (current.inks.length !== 1) problems.push(`删页后墨迹没清掉：${current.inks}`)
+
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(800)
+  current = await state()
+  if (current.count !== 5) problems.push(`撤销删页后页数不对：${current.count}`)
+  if (current.inks.length !== 2) problems.push(`撤销删页后墨迹没恢复：${current.inks}`)
+
+  await page.keyboard.press('Meta+Shift+z')
+  await page.waitForTimeout(800)
+  current = await state()
+  if (current.count !== 4) problems.push(`重做删页后页数不对：${current.count}`)
+  if (current.inks.length !== 1) problems.push(`重做删页后墨迹没清掉：${current.inks}`)
+
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(800)
+  current = await state()
+  if (current.count !== 5 || current.inks.length !== 2) {
+    problems.push(`二次撤销后没有恢复：${JSON.stringify(current)}`)
+  }
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'notebook-pages', current }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 if (process.env.STEP === 'notebook') {
   await page.locator('.app-segment', { hasText: '笔记本' }).click()
   await page.waitForSelector('.notebook-shelf', { timeout: 10000 })

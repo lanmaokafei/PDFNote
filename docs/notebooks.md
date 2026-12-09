@@ -13,8 +13,10 @@
 ## 无限纸张
 
 - 固定虚拟页 `1000 × 1414`（A4 比例），墨迹坐标按 0–1 归一化存储，换窗口大小、缩放页面都不变形。
-- 打开时显示 `max(4, 最后一笔所在页 + 2)` 页；滚动到接近底部由 `IntersectionObserver` 再加 2 页。
+- 页数存在 `notebooks.page_count`（新本子 4 页）；打开时显示 `max(page_count, 最后一笔所在页 + 2)` 页，滚动到接近底部由 `IntersectionObserver` 再加 2 页并持久化。
 - 上限 **60 页**：这不是「无限」的字面实现，而是「不用管页数、写到哪算哪」的体验上限；避免一次挂载几百个 SVG。
+- 工具坞右侧有页控件：上一页 / 下一页、**插页**（当前页后插入）、**删页**（连墨迹，二次确认）、**上移 / 下移**；一次操作一步撤销。
+- 插页 / 删页会批量平移 `notebook_inks.page`，删页至少保留 1 页；移动页只改页序，不改墨迹内容。
 
 ## 图层
 
@@ -39,14 +41,15 @@
 - 橡皮光标是红色虚线圆圈，**半径就是滑杆值**；擦到的笔迹悬停时变红。
 - 画笔 4 色；笔宽与橡皮半径都用与 PDF 墨迹相同的浮动连续滑杆（0.37.0），范围分别是 `0.0018–0.0072` 与 `8–56px`。
 
-## 数据模型（schema v10）
+## 数据模型（schema v23）
 
 ```sql
-notebooks(id, title, paper, created_at, updated_at)
+notebooks(id, title, paper, page_count, created_at, updated_at)
 layers(id, scope, owner_id, name, visible, locked, sort_order, created_at)
 notebook_inks(id, notebook_id, page, layer_id, bbox_x/y/width/height, style_json, created_at, updated_at)
 ```
 
+- `notebooks.page_count` 由 v23 迁移加入，旧库按 `max(4, 最大墨迹页)` 回填。
 - `layers.scope` 预留 `notebook / canvas / mindmap`，本版只写 `notebook`；`owner_id` 是多态外键（没有数据库外键），删本子时同事务清理图层。
 - `notebook_inks.layer_id` 外键 `ON DELETE CASCADE`：删图层即删该层墨迹。
 - 备份与合并语义见 [数据目录、备份格式与恢复](data-and-backup.md#手写笔记本与图层schema-v10)。
@@ -73,6 +76,7 @@ notebook_inks(id, notebook_id, page, layer_id, bbox_x/y/width/height, style_json
 
 - 撤销 / 重做只覆盖落笔、擦除、新建/删除图层与图层改名；没有套索、形状、荧光笔、压感。
 - 文本层依赖 Apple Vision：字迹潦草时识别不全，导出的文字层只覆盖识别到的行；文字不可见，位置按 OCR 行盒估算，可能比笔迹略偏。
+- 页面只能上移 / 下移，不能拖拽排序；插页 / 删页 / 移动都可撤销。
 - 不能把笔记本页面插入 PDF 或脑图。
 - 图层不能跨本子共享，也不能把墨迹从一层移到另一层。
 - `canvas` / `mindmap` 两种 scope 已在表结构里预留，但本期没有对应 UI。
@@ -82,7 +86,10 @@ notebook_inks(id, notebook_id, page, layer_id, bbox_x/y/width/height, style_json
 ```bash
 npm run dev -- --host 127.0.0.1
 STEP=notebook SHOT=1 node scripts/mindmap-regression.mjs
+STEP=notebook-pages node scripts/mindmap-regression.mjs
 ```
+
+页管理单独跑 `STEP=notebook-pages`：初始 4 页 → 第 1 页落笔 → 插页（5 页，当前 2/5）→ 第 2 页落笔 → 上移（页序 2→1）→ 删页（清墨迹、4 页）→ 撤销（5 页、墨迹恢复）→ 重做再删 → 再撤销。
 
 覆盖：新建本子 → 初始 4 页 → 画第一笔（落库 1 条）→ 撤销 / 重做 → 新建图层撤销 / 重做（id 不变）→ 第二笔写进新层 → 隐藏该层笔迹减少、恢复显示 → 橡皮半径滑杆拖到最大（56px）擦掉第一层笔迹（剩 1 条）→ 删除图层并撤销恢复（原 id + 墨迹）/ 重做 / 再撤销 → 图层改名并撤销 → 切网格纸样并写回 → 滚到底自动加页（4 → 6）→ 导出整本 PDF（每页带 1 行文字层）→ 返回书架 → 二次确认删除后书架为空。
 

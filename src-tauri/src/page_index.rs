@@ -458,6 +458,8 @@ mod tests {
             }
             database.execute("DROP TABLE IF EXISTS page_index_fts", []).unwrap();
             database.execute("DROP TABLE IF EXISTS notebook_page_index_fts", []).unwrap();
+            // 当前建库脚本已含 v23 的 page_count；模拟 v21 时先移除，迁移才能重新加列。
+            database.execute("ALTER TABLE notebooks DROP COLUMN page_count", []).unwrap();
             database.execute("PRAGMA user_version = 21", []).unwrap();
             crate::db::migrate(&database).unwrap();
 

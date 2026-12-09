@@ -612,6 +612,26 @@ export async function deleteNotebook(id: string): Promise<void> {
   return invoke('delete_notebook', { id })
 }
 
+export async function setNotebookPageCount(notebookId: string, count: number): Promise<Notebook> {
+  desktopOnly()
+  return invoke('set_notebook_page_count', { notebookId, count })
+}
+
+export async function insertNotebookPage(notebookId: string, page: number): Promise<Notebook> {
+  desktopOnly()
+  return invoke('insert_notebook_page', { notebookId, page })
+}
+
+export async function deleteNotebookPage(notebookId: string, page: number): Promise<Notebook> {
+  desktopOnly()
+  return invoke('delete_notebook_page', { notebookId, page })
+}
+
+export async function moveNotebookPage(notebookId: string, fromPage: number, toPage: number): Promise<Notebook> {
+  desktopOnly()
+  return invoke('move_notebook_page', { notebookId, fromPage, toPage })
+}
+
 export async function listLayers(scope: LayerScope, ownerId: string): Promise<Layer[]> {
   if (!isTauriRuntime()) return []
   return invoke('list_layers', { scope, ownerId })

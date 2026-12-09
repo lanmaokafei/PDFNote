@@ -798,3 +798,77 @@
 .notebook-export-options button:last-child {
   grid-column: 1 / -1;
 }
+
+.notebook-page-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 8px;
+  border-left: 1px solid #e4e8de;
+  font-size: 10px;
+  color: #6f7a6c;
+}
+
+.notebook-page-controls button {
+  min-width: 24px;
+  height: 26px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.notebook-page-controls button:hover:not(:disabled) {
+  border-color: #dfe3d9;
+  background: #f2f5ed;
+}
+
+.notebook-page-controls button:disabled {
+  opacity: .38;
+  cursor: not-allowed;
+}
+
+.notebook-page-controls span {
+  min-width: 62px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.notebook-page-confirm {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid #e4c9c4;
+  border-radius: 9px;
+  background: #fff8f6;
+  box-shadow: 0 10px 24px #3d2a241f;
+  font-size: 11px;
+  color: #6a3c33;
+  white-space: nowrap;
+  z-index: 6;
+}
+
+.notebook-page-confirm button {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid #dccbc5;
+  border-radius: 6px;
+  background: #fff;
+  color: #6a3c33;
+  font: inherit;
+  cursor: pointer;
+}
+
+.notebook-page-confirm button.is-danger {
+  border-color: #c46b5c;
+  background: #c46b5c;
+  color: #fff;
+}

@@ -34,6 +34,10 @@ import {
   listLayers,
   listNotebookInks,
   listNotebooks,
+  insertNotebookPage,
+  deleteNotebookPage,
+  moveNotebookPage,
+  setNotebookPageCount,
   updateLayer,
   updateNotebook,
 } from '../../services/pdfnote'
@@ -367,7 +371,9 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
     setEraserSize(value)
     saveSizePreference('eraser', value)
   }
-  const [pages, setPages] = useState(INITIAL_PAGES)
+  const [pages, setPages] = useState(Math.max(1, notebook.page_count || INITIAL_PAGES))
+  const [currentPage, setCurrentPage] = useState(1)
+  const [confirmPageDelete, setConfirmPageDelete] = useState(false)
   const [layersOpen, setLayersOpen] = useState(true)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -406,7 +412,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
         setActiveLayerId((current) => current || nextLayers[0]?.id || '')
         setInks(nextInks)
         const maxPage = nextInks.reduce((max, ink) => Math.max(max, ink.page), 0)
-        setPages(Math.min(MAX_PAGES, Math.max(INITIAL_PAGES, maxPage + 2)))
+        setPages(Math.min(MAX_PAGES, Math.max(1, notebook.page_count || INITIAL_PAGES, maxPage + 2)))
       } catch (reason) {
         if (!cancelled) setError(errorMessage(reason))
       } finally {
@@ -414,7 +420,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       }
     })()
     return () => { cancelled = true }
-  }, [notebook.id])
+  }, [notebook.id, notebook.page_count])
 
   // 滚动到接近底部时再加两页：表现上就是「用不完的纸」，但 DOM 不会无限增长。
   useEffect(() => {
@@ -422,12 +428,17 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
     if (!sentinel || pages >= MAX_PAGES) return
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
-        setPages((current) => Math.min(MAX_PAGES, current + 2))
+        const next = Math.min(MAX_PAGES, pages + 2)
+        if (next > pages) {
+          setPages(next)
+          void setNotebookPageCount(notebook.id, next)
+            .catch((reason) => setError(errorMessage(reason)))
+        }
       }
     }, { rootMargin: '400px' })
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [pages])
+  }, [notebook.id, pages])
 
   async function changePaper(next: PaperStyle) {
     try {
@@ -683,6 +694,119 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
     }
   }
 
+  function scrollToPage(page: number) {
+    const target = document.querySelectorAll<HTMLElement>('.notebook-page')[page - 1]
+    target?.scrollIntoView({ block: 'start' })
+  }
+
+  async function refreshInks() {
+    setInks(await listNotebookInks(notebook.id))
+  }
+
+  async function applyPageMove(from: number, to: number) {
+    const updated = await moveNotebookPage(notebook.id, from, to)
+    setPages(updated.page_count)
+    setCurrentPage(to)
+    onNotebookUpdated(updated)
+    await refreshInks()
+    scrollToPage(to)
+  }
+
+  async function movePage(delta: number) {
+    const from = currentPage
+    const to = from + delta
+    if (to < 1 || to > pages) return
+    try {
+      await applyPageMove(from, to)
+      pushUndo({
+        label: '移动页面',
+        undo: async () => { await applyPageMove(to, from) },
+        redo: async () => { await applyPageMove(from, to) },
+      })
+    } catch (reason) {
+      setError(`移动页面失败：${errorMessage(reason)}`)
+    }
+  }
+
+  async function insertPage() {
+    const at = Math.min(pages, currentPage + 1)
+    try {
+      const updated = await insertNotebookPage(notebook.id, at)
+      setPages(updated.page_count)
+      setCurrentPage(at)
+      onNotebookUpdated(updated)
+      await refreshInks()
+      scrollToPage(at)
+      pushUndo({
+        label: '插入页面',
+        undo: async () => {
+          const back = await deleteNotebookPage(notebook.id, at)
+          setPages(back.page_count)
+          setCurrentPage(Math.max(1, at - 1))
+          onNotebookUpdated(back)
+          await refreshInks()
+          scrollToPage(Math.max(1, at - 1))
+        },
+        redo: async () => {
+          const again = await insertNotebookPage(notebook.id, at)
+          setPages(again.page_count)
+          setCurrentPage(at)
+          onNotebookUpdated(again)
+          await refreshInks()
+          scrollToPage(at)
+        },
+      })
+    } catch (reason) {
+      setError(`插入页面失败：${errorMessage(reason)}`)
+    }
+  }
+
+  async function deletePage() {
+    const page = currentPage
+    const removed = inks.filter((ink) => ink.page === page)
+    try {
+      const updated = await deleteNotebookPage(notebook.id, page)
+      setPages(updated.page_count)
+      setConfirmPageDelete(false)
+      setCurrentPage(Math.min(page, updated.page_count))
+      onNotebookUpdated(updated)
+      await refreshInks()
+      scrollToPage(Math.min(page, updated.page_count))
+      pushUndo({
+        label: '删除页面',
+        undo: async () => {
+          const back = await insertNotebookPage(notebook.id, page)
+          for (const ink of removed) {
+            await createNotebookInk({
+              id: ink.id,
+              notebook_id: ink.notebook_id,
+              page,
+              layer_id: ink.layer_id,
+              bbox: ink.bbox,
+              style: ink.style,
+            })
+          }
+          setPages(back.page_count)
+          setCurrentPage(page)
+          onNotebookUpdated(back)
+          await refreshInks()
+          scrollToPage(page)
+        },
+        redo: async () => {
+          const again = await deleteNotebookPage(notebook.id, page)
+          setPages(again.page_count)
+          setCurrentPage(Math.min(page, again.page_count))
+          onNotebookUpdated(again)
+          await refreshInks()
+          scrollToPage(Math.min(page, again.page_count))
+        },
+      })
+    } catch (reason) {
+      setError(`删除页面失败：${errorMessage(reason)}`)
+      setConfirmPageDelete(false)
+    }
+  }
+
   async function handleExport(mode: 'page' | 'all' | 'pdf') {
     if (exportBusy) return
     const page = mode === 'page' ? currentVisiblePage() : 0
@@ -816,7 +940,10 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       {exportNotice && <p className="notebook-banner is-success" role="status">{exportNotice}</p>}
 
       <div className="notebook-canvas-area">
-        <div className="notebook-scroll">
+        <div className="notebook-scroll" onScroll={() => {
+          const page = currentVisiblePage()
+          setCurrentPage((current) => (current === page ? current : page))
+        }}>
           {loading && <div className="notebook-loading"><span /><strong>正在载入墨迹…</strong></div>}
           {Array.from({ length: pages }, (_, index) => {
             const page = index + 1
@@ -1018,12 +1145,33 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
           <SizeControl kind="eraser" label="橡皮半径" value={eraserSize} onChange={changeEraserSize} />
         )}
 
+        <div className="notebook-page-controls" role="group" aria-label="页面">
+          <button type="button" onClick={() => scrollToPage(Math.max(1, currentPage - 1))} disabled={currentPage <= 1} title="上一页">‹</button>
+          <span data-testid="notebook-page-indicator">第 {currentPage} / {pages} 页</span>
+          <button type="button" onClick={() => scrollToPage(Math.min(pages, currentPage + 1))} disabled={currentPage >= pages} title="下一页">›</button>
+          <button type="button" data-testid="notebook-page-insert" onClick={() => void insertPage()} title="在当前页后插入一页">插页</button>
+          <button type="button" data-testid="notebook-page-delete" onClick={() => {
+            if (pages <= 1) setError('至少保留一页')
+            else setConfirmPageDelete(true)
+          }} disabled={pages <= 1} title="删除当前页">删页</button>
+          <button type="button" data-testid="notebook-page-up" onClick={() => void movePage(-1)} disabled={currentPage <= 1} title="当前页上移">↑</button>
+          <button type="button" data-testid="notebook-page-down" onClick={() => void movePage(1)} disabled={currentPage >= pages} title="当前页下移">↓</button>
+        </div>
+
         <span className={`notebook-status${canDraw ? '' : ' is-locked'}`}>
           {activeLayer
             ? `${activeLayer.name}${activeLayer.locked ? ' · 已锁定' : ''}${activeLayer.visible ? '' : ' · 已隐藏'}`
             : '没有可用图层'}
         </span>
       </div>
+
+      {confirmPageDelete && (
+        <div className="notebook-page-confirm" role="alertdialog" data-testid="notebook-page-confirm">
+          <span>删除第 {currentPage} 页及其 {inks.filter((ink) => ink.page === currentPage).length} 笔？</span>
+          <button type="button" className="is-danger" data-testid="notebook-page-delete-confirm" onClick={() => void deletePage()}>删除</button>
+          <button type="button" onClick={() => setConfirmPageDelete(false)}>取消</button>
+        </div>
+      )}
     </div>
   )
 }

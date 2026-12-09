@@ -359,19 +359,22 @@ pub struct Notebook {
     pub id: String,
     pub title: String,
     pub paper: String,
+    /// 当前页数（1–60），删页 / 插页会持久化。
+    pub page_count: u32,
     pub created_at: String,
     pub updated_at: String,
 }
 
-pub const NOTEBOOK_COLUMNS: &str = "id, title, paper, created_at, updated_at";
+pub const NOTEBOOK_COLUMNS: &str = "id, title, paper, page_count, created_at, updated_at";
 
 pub fn notebook_from_row(row: &Row<'_>) -> Result<Notebook, Error> {
     Ok(Notebook {
         id: row.get(0)?,
         title: row.get(1)?,
         paper: row.get(2)?,
-        created_at: row.get(3)?,
-        updated_at: row.get(4)?,
+        page_count: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
     })
 }
 

@@ -76,7 +76,7 @@ pub fn create_notebook(state: &AppState, input: CreateNotebookInput) -> Result<N
     let timestamp = now();
     transaction
         .execute(
-            "INSERT INTO notebooks (id, title, paper, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+            "INSERT INTO notebooks (id, title, paper, page_count, created_at, updated_at) VALUES (?1, ?2, ?3, 4, ?4, ?4)",
             params![id, title, input.paper, timestamp],
         )
         .map_err(|error| error.to_string())?;
@@ -109,6 +109,186 @@ pub fn update_notebook(state: &AppState, input: UpdateNotebookInput) -> Result<N
         return Err("notebook not found".into());
     }
     get_notebook(&database, &input.id)
+}
+
+const MAX_NOTEBOOK_PAGES: u32 = 60;
+
+fn page_in_range(page: u32, count: u32) -> Result<(), String> {
+    if page == 0 || page > count {
+        return Err("页码超出范围".into());
+    }
+    Ok(())
+}
+
+/// 只允许增加页数：自动加纸用；减少必须走删页，否则墨迹会落在页外。
+pub fn set_notebook_page_count(
+    state: &AppState,
+    notebook_id: String,
+    count: u32,
+) -> Result<Notebook, String> {
+    if count == 0 || count > MAX_NOTEBOOK_PAGES {
+        return Err(format!("页数必须在 1–{MAX_NOTEBOOK_PAGES} 之间"));
+    }
+    let mut database = state.db()?;
+    let transaction = database.transaction().map_err(|error| error.to_string())?;
+    let current: u32 = transaction
+        .query_row(
+            "SELECT page_count FROM notebooks WHERE id = ?1",
+            params![notebook_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if count < current {
+        return Err("页数只能增加；删页请用删除页面".into());
+    }
+    transaction
+        .execute(
+            "UPDATE notebooks SET page_count = ?1, updated_at = ?2 WHERE id = ?3",
+            params![count, now(), notebook_id],
+        )
+        .map_err(|error| error.to_string())?;
+    let notebook = get_notebook(&transaction, &notebook_id)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(notebook)
+}
+
+/// 在 `page` 前插入一页；该页及之后的墨迹整体后移。
+pub fn insert_notebook_page(
+    state: &AppState,
+    notebook_id: String,
+    page: u32,
+) -> Result<Notebook, String> {
+    let mut database = state.db()?;
+    let transaction = database.transaction().map_err(|error| error.to_string())?;
+    let count: u32 = transaction
+        .query_row(
+            "SELECT page_count FROM notebooks WHERE id = ?1",
+            params![notebook_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if page == 0 || page > count + 1 {
+        return Err("插入位置超出范围".into());
+    }
+    if count >= MAX_NOTEBOOK_PAGES {
+        return Err(format!("最多 {MAX_NOTEBOOK_PAGES} 页"));
+    }
+    transaction
+        .execute(
+            "UPDATE notebook_inks SET page = page + 1 WHERE notebook_id = ?1 AND page >= ?2",
+            params![notebook_id, page],
+        )
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute(
+            "UPDATE notebooks SET page_count = page_count + 1, updated_at = ?1 WHERE id = ?2",
+            params![now(), notebook_id],
+        )
+        .map_err(|error| error.to_string())?;
+    let notebook = get_notebook(&transaction, &notebook_id)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(notebook)
+}
+
+/// 删除一页及其墨迹；后面的页整体前移。至少保留一页。
+pub fn delete_notebook_page(
+    state: &AppState,
+    notebook_id: String,
+    page: u32,
+) -> Result<Notebook, String> {
+    let mut database = state.db()?;
+    let transaction = database.transaction().map_err(|error| error.to_string())?;
+    let count: u32 = transaction
+        .query_row(
+            "SELECT page_count FROM notebooks WHERE id = ?1",
+            params![notebook_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if count <= 1 {
+        return Err("至少保留一页".into());
+    }
+    page_in_range(page, count)?;
+    transaction
+        .execute(
+            "DELETE FROM notebook_inks WHERE notebook_id = ?1 AND page = ?2",
+            params![notebook_id, page],
+        )
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute(
+            "UPDATE notebook_inks SET page = page - 1 WHERE notebook_id = ?1 AND page > ?2",
+            params![notebook_id, page],
+        )
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute(
+            "UPDATE notebooks SET page_count = page_count - 1, updated_at = ?1 WHERE id = ?2",
+            params![now(), notebook_id],
+        )
+        .map_err(|error| error.to_string())?;
+    let notebook = get_notebook(&transaction, &notebook_id)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(notebook)
+}
+
+/// 把整页墨迹搬到另一个页序位置；页数不变。
+pub fn move_notebook_page(
+    state: &AppState,
+    notebook_id: String,
+    from: u32,
+    to: u32,
+) -> Result<Notebook, String> {
+    let mut database = state.db()?;
+    let transaction = database.transaction().map_err(|error| error.to_string())?;
+    let count: u32 = transaction
+        .query_row(
+            "SELECT page_count FROM notebooks WHERE id = ?1",
+            params![notebook_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    page_in_range(from, count)?;
+    page_in_range(to, count)?;
+    if from != to {
+        // 60 页上限内 100000 不会与真实页冲突。
+        transaction
+            .execute(
+                "UPDATE notebook_inks SET page = 100000 WHERE notebook_id = ?1 AND page = ?2",
+                params![notebook_id, from],
+            )
+            .map_err(|error| error.to_string())?;
+        if from < to {
+            transaction
+                .execute(
+                    "UPDATE notebook_inks SET page = page - 1 WHERE notebook_id = ?1 AND page > ?2 AND page <= ?3",
+                    params![notebook_id, from, to],
+                )
+                .map_err(|error| error.to_string())?;
+        } else {
+            transaction
+                .execute(
+                    "UPDATE notebook_inks SET page = page + 1 WHERE notebook_id = ?1 AND page >= ?2 AND page < ?3",
+                    params![notebook_id, to, from],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+        transaction
+            .execute(
+                "UPDATE notebook_inks SET page = ?1 WHERE notebook_id = ?2 AND page = 100000",
+                params![to, notebook_id],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    transaction
+        .execute(
+            "UPDATE notebooks SET updated_at = ?1 WHERE id = ?2",
+            params![now(), notebook_id],
+        )
+        .map_err(|error| error.to_string())?;
+    let notebook = get_notebook(&transaction, &notebook_id)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(notebook)
 }
 
 /// 删本子会连带删图层与墨迹。layers.owner_id 没有外键（要同时服务画布/脑图），
@@ -544,6 +724,53 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("too long"));
+    }
+
+    #[test]
+    fn page_insert_delete_and_move_shift_inks() {
+        let (_directory, state) = test_state();
+        let created = notebook(&state);
+        assert_eq!(created.page_count, 4);
+        let layer = list_layers(&state, "notebook".into(), created.id.clone()).unwrap()[0].clone();
+        let ink = create_notebook_ink(
+            &state,
+            CreateNotebookInkInput {
+                notebook_id: created.id.clone(),
+                page: 3,
+                layer_id: layer.id,
+                bbox: bbox(),
+                style: json!({ "points": [[0.1, 0.1]] }),
+                id: None,
+            },
+        )
+        .unwrap();
+
+        let inserted = insert_notebook_page(&state, created.id.clone(), 2).unwrap();
+        assert_eq!(inserted.page_count, 5);
+        assert_eq!(list_notebook_inks(&state, created.id.clone()).unwrap()[0].page, 4);
+
+        let deleted = delete_notebook_page(&state, created.id.clone(), 2).unwrap();
+        assert_eq!(deleted.page_count, 4);
+        assert_eq!(list_notebook_inks(&state, created.id.clone()).unwrap()[0].page, 3);
+
+        let moved = move_notebook_page(&state, created.id.clone(), 3, 1).unwrap();
+        assert_eq!(moved.page_count, 4);
+        assert_eq!(list_notebook_inks(&state, created.id.clone()).unwrap()[0].page, 1);
+
+        let removed = delete_notebook_page(&state, created.id.clone(), 1).unwrap();
+        assert_eq!(removed.page_count, 3);
+        assert_eq!(list_notebook_inks(&state, created.id).unwrap().len(), 0);
+        assert_eq!(ink.page, 3);
+    }
+
+    #[test]
+    fn page_count_can_only_grow() {
+        let (_directory, state) = test_state();
+        let created = notebook(&state);
+        let grown = set_notebook_page_count(&state, created.id.clone(), 6).unwrap();
+        assert_eq!(grown.page_count, 6);
+        let error = set_notebook_page_count(&state, created.id, 2).unwrap_err();
+        assert!(error.contains("只能增加"));
     }
 
     #[test]

@@ -535,6 +535,20 @@ fn import_has_table(connection: &rusqlite::Connection, table: &str) -> Result<bo
         .map_err(|error| error.to_string())
 }
 
+fn import_has_column(
+    connection: &rusqlite::Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1, 'import_src') WHERE name = ?2)",
+            params![table, column],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| error.to_string())
+}
+
 fn copy_table_if_present(connection: &rusqlite::Connection, table: &str) -> Result<(), String> {
     if import_has_table(connection, table)? {
         connection
@@ -986,12 +1000,20 @@ fn import_merge(
 
         // 手写本没有天然唯一键：按 id 去重合并，同名不同 id 视为两个本子（宁可多一本，不覆盖用户内容）。
         if import_has_table(&transaction, "notebooks")? {
+            // v23 之前的备份没有 page_count，按 4 页兜底；墨迹导入后前端会按最大页码补足。
+            let page_count = if import_has_column(&transaction, "notebooks", "page_count")? {
+                "s.page_count"
+            } else {
+                "4"
+            };
             transaction
                 .execute(
-                    "INSERT INTO notebooks (id, title, paper, created_at, updated_at)
-                     SELECT s.id, s.title, s.paper, s.created_at, s.updated_at
-                     FROM import_src.notebooks s
-                     WHERE NOT EXISTS (SELECT 1 FROM notebooks n WHERE n.id = s.id)",
+                    &format!(
+                        "INSERT INTO notebooks (id, title, paper, page_count, created_at, updated_at)
+                         SELECT s.id, s.title, s.paper, {page_count}, s.created_at, s.updated_at
+                         FROM import_src.notebooks s
+                         WHERE NOT EXISTS (SELECT 1 FROM notebooks n WHERE n.id = s.id)"
+                    ),
                     [],
                 )
                 .map_err(|error| error.to_string())?;

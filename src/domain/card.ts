@@ -246,6 +246,8 @@ export interface Notebook {
   id: string
   title: string
   paper: PaperStyle
+  /** 当前页数（1–60）。 */
+  page_count: number
   created_at: string
   updated_at: string
 }

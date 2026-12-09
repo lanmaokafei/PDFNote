@@ -1447,6 +1447,43 @@ pub fn delete_notebook(state: State<'_, AppState>, id: String) -> Result<(), Str
 }
 
 #[tauri::command]
+pub fn set_notebook_page_count(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    count: u32,
+) -> Result<models::Notebook, String> {
+    notebooks::set_notebook_page_count(&state, notebook_id, count)
+}
+
+#[tauri::command]
+pub fn insert_notebook_page(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    page: u32,
+) -> Result<models::Notebook, String> {
+    notebooks::insert_notebook_page(&state, notebook_id, page)
+}
+
+#[tauri::command]
+pub fn delete_notebook_page(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    page: u32,
+) -> Result<models::Notebook, String> {
+    notebooks::delete_notebook_page(&state, notebook_id, page)
+}
+
+#[tauri::command]
+pub fn move_notebook_page(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    from_page: u32,
+    to_page: u32,
+) -> Result<models::Notebook, String> {
+    notebooks::move_notebook_page(&state, notebook_id, from_page, to_page)
+}
+
+#[tauri::command]
 pub fn list_layers(
     state: State<'_, AppState>,
     scope: String,

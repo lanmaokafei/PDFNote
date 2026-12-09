@@ -641,6 +641,23 @@ html[data-theme="dark"] .notebook-undo-group button:hover:not(:disabled) {
   background: #2a342b;
 }
 
+html[data-theme="dark"] .notebook-page-controls {
+  border-color: var(--dk-line-soft);
+  color: var(--dk-text-soft);
+}
+
+html[data-theme="dark"] .notebook-page-confirm {
+  border-color: #5d3b34;
+  color: #f0d9d2;
+  background: #2c211f;
+}
+
+html[data-theme="dark"] .notebook-page-confirm button {
+  border-color: #5d3b34;
+  color: #f0d9d2;
+  background: #362824;
+}
+
 /* ---------- 设置 ---------- */
 
 html[data-theme="dark"] .settings-section,

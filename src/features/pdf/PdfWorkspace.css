@@ -311,6 +311,33 @@
   stroke-width: 2;
 }
 
+/* 文本框：可见白底 + 页内文字，命中仍靠底层矩形。 */
+.pdf-annotation.is-text rect {
+  fill: rgba(255, 251, 232, .94);
+  stroke: #c8a53a;
+  stroke-dasharray: 5 3;
+}
+
+.pdf-annotation.is-text:hover rect,
+.pdf-annotation.is-text.is-selected rect {
+  fill: rgba(255, 247, 208, .98);
+  stroke: #a9861f;
+  stroke-width: 2;
+}
+
+.pdf-text-note-body {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 2px 5px;
+  overflow: hidden;
+  color: #4a3f1f;
+  font-family: inherit;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* 下划线：矩形只做命中区，可见的是每行底部那条线。 */
 .pdf-annotation.is-underline rect {
   fill: transparent;

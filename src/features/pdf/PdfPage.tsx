@@ -58,11 +58,11 @@ import { PageTextLayer, type TextSelectionInfo } from './PageTextLayer'
 import { readTextSelection } from './textSelection'
 import { searchTitleLinks, type TitleLinkHit, type TitleLinkIndex } from './titleLink'
 
-export type PdfTool = 'select' | 'highlight' | 'underline' | 'rectangle' | 'ink' | 'text'
+export type PdfTool = 'select' | 'highlight' | 'underline' | 'rectangle' | 'ink' | 'text' | 'note'
 
 /** 拖拽建卡时随卡片写入的标注。下划线按行落笔，所以可以带多块几何。 */
 export interface CreatedAnnotation {
-  kind: 'highlight' | 'rectangle' | 'underline'
+  kind: 'highlight' | 'rectangle' | 'underline' | 'text'
   /** 不传时由工作区用选区矩形兜底。 */
   rects?: NormalizedBBox[]
 }
@@ -70,6 +70,7 @@ export interface CreatedAnnotation {
 /** 右键菜单里需要在工作区层执行的动作（工具、缩放、对话框、回忆会话）。 */
 export type PdfContextAction =
   | { type: 'tool'; tool: PdfTool }
+  | { type: 'edit-note'; annotation: Annotation }
   | { type: 'zoom'; delta: number }
   | { type: 'zoom-reset' }
   | { type: 'page'; delta: number }
@@ -114,6 +115,7 @@ interface PdfPageProps {
   registerPage: (pageNumber: number, element: HTMLElement | null) => void
   onSize: (pageNumber: number, size: PageSize) => void
   onSelect: (annotation: Annotation) => void
+  onCreateNote: (page: PDFPageProxy, rect: NormalizedBBox) => void
   onCreate: (
     page: PDFPageProxy,
     rect: NormalizedBBox,
@@ -238,6 +240,7 @@ export function PdfPage({
   onSize,
   onSelect,
   onCreate,
+  onCreateNote,
   onMove,
   onReveal,
   onInk,
@@ -695,6 +698,11 @@ export function PdfPage({
     if (interaction.type === 'create') {
       const rect = interaction.rect
       if (rect.width * view.width >= 3 && rect.height * view.height >= 3) {
+        if (tool === 'note') {
+          onCreateNote(page, rect)
+          setInteraction(null)
+          return
+        }
         // 下划线按文字行落笔：多行选区得到多块几何，一行一条线；取不到文字时退回选区矩形。
         const annotationFor = (sourceLines: OcrLine[] | null): CreatedAnnotation | undefined => {
           if (tool !== 'underline') return undefined
@@ -834,6 +842,9 @@ export function PdfPage({
         open(`${kindLabel} · 第 ${pageNumber} 页`, [
           { id: 'annotation', items: [
             { id: 'copy', label: '复制摘录文字', icon: Copy, disabled: !excerpt, onSelect: () => void copyText(excerpt) },
+            ...(annotation.kind === 'text'
+              ? [{ id: 'edit-note', label: '编辑文本…', icon: StickyNote, onSelect: () => onContextAction({ type: 'edit-note', annotation }) }]
+              : []),
             ...(canRecognizeTable?.(annotation) && onRecognizeTable
               ? [{ id: 'recognize-table', label: '识别表格…', icon: Table, onSelect: () => onRecognizeTable?.(annotation) }]
               : []),
@@ -882,6 +893,7 @@ export function PdfPage({
       { id: 'tool-highlight', label: '高亮框选', icon: Highlighter, checked: tool === 'highlight', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'highlight' }) },
       { id: 'tool-underline', label: '下划线', icon: Underline, checked: tool === 'underline', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'underline' }) },
       { id: 'tool-rectangle', label: '矩形框选', icon: Square, checked: tool === 'rectangle', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'rectangle' }) },
+      { id: 'tool-note', label: '文本框', icon: StickyNote, checked: tool === 'note', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'note' }) },
       { id: 'tool-ink', label: '手写墨迹', icon: PenLine, checked: tool === 'ink', disabled: recallMode, onSelect: () => onContextAction({ type: 'tool', tool: 'ink' }) },
     ]
     const pageText = lines.map((line) => line.text).join('\n')
@@ -1065,6 +1077,34 @@ export function PdfPage({
                           y2={baseline}
                           vectorEffect="non-scaling-stroke"
                         />
+                      </g>
+                    )
+                  }
+                  if (annotation.kind === 'text') {
+                    const text = excerpts[annotation.card_id] || '空文本'
+                    return (
+                      <g key={`${annotation.id}-${index}`} className="pdf-text-note">
+                        <rect
+                          x={rect.left}
+                          y={rect.top}
+                          width={rect.width}
+                          height={rect.height}
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <foreignObject
+                          x={rect.left}
+                          y={rect.top}
+                          width={rect.width}
+                          height={rect.height}
+                          pointerEvents="none"
+                        >
+                          <div
+                            className="pdf-text-note-body"
+                            style={{ fontSize: `${Math.max(7, rect.height * 0.16)}px` }}
+                          >
+                            {text}
+                          </div>
+                        </foreignObject>
                       </g>
                     )
                   }

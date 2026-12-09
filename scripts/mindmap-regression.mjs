@@ -695,7 +695,7 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       const canvasId = input.canvas_id ?? 'main'
       const ids = layoutMembership[canvasId] ?? (layoutMembership[canvasId] = [])
       ids.push(created.id)
-      if (underlineSeed && input.annotation && input.source_ref) {
+      if ((underlineSeed || input.annotation?.kind === 'text') && input.annotation && input.source_ref) {
         createdAnnotations.push({
           id: `ann-created-${createdAnnotations.length + 1}`,
           card_id: created.id,
@@ -4075,9 +4075,86 @@ if (process.env.STEP === 'table-recognize') {
   if (!replaced.excerpt.includes('| 列A |')) problems.push(`替换摘录没有写入表格：${replaced.excerpt}`)
   if (!replaced.note.includes('| 列A |')) problems.push('替换摘录不应清掉已追加的笔记')
 
+  // 表格写入进撤销栈：撤销只回退替换，追加的笔记仍在；重做再写回。
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(700)
+  const undone = await readCard()
+  if (undone.excerpt !== before.excerpt) problems.push(`撤销表格替换没有恢复摘录：${undone.excerpt}`)
+  if (!undone.note.includes('| 列A |')) problems.push('撤销替换不应清掉追加的笔记')
+  await page.keyboard.press('Meta+Shift+z')
+  await page.waitForTimeout(700)
+  const redone = await readCard()
+  if (!redone.excerpt.includes('| 列A |')) problems.push('重做表格替换没有写回摘录')
+
   if (process.env.SHOT) await page.screenshot({ path: '/tmp/table-recognize.png' })
   await browser.close()
   console.log(JSON.stringify({ problems, step: 'table-recognize', before, appended, replaced }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
+// STEP=text-annotation：PDF 文本框创建与编辑。
+if (process.env.STEP === 'text-annotation') {
+  await page.locator('.document-card').first().click()
+  await page.waitForSelector('.pdf-annotation-layer', { timeout: 30000 })
+  await page.waitForTimeout(800)
+
+  await page.locator('[data-testid="pdf-dock-note"]').click()
+  const box = await page.locator('.pdf-page').first().boundingBox()
+  if (!box) problems.push('没有找到 PDF 页面')
+  else {
+    const x = box.x + box.width * 0.32
+    const y = box.y + box.height * 0.42
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + box.width * 0.22, y + box.height * 0.1, { steps: 8 })
+    await page.mouse.up()
+  }
+  await page.waitForSelector('[data-testid="pdf-note-dialog"]', { timeout: 5000 })
+  await page.locator('[data-testid="pdf-note-input"]').fill('这是文本框')
+  await page.locator('[data-testid="pdf-note-save"]').click()
+  await page.waitForTimeout(800)
+
+  const created = await page.evaluate(() => {
+    const card = window.__cardState.find((item) => item.excerpt === '这是文本框')
+    const annotation = window.__createdAnnotations?.find((item) => item.card_id === card?.id)
+    return { cardId: card?.id ?? '', kind: annotation?.kind ?? '', rects: annotation?.geometry?.rects?.length ?? 0 }
+  })
+  if (!created.cardId) problems.push('文本框没有创建卡片')
+  if (created.kind !== 'text') problems.push(`文本框标注 kind 不对：${created.kind}`)
+  if (created.rects !== 1) problems.push(`文本框几何数量不对：${created.rects}`)
+  if (!(await page.locator('.pdf-annotation.is-text').count())) problems.push('页面上没有渲染文本框')
+  if (!(await page.locator('.pdf-text-note-body').first().innerText()).includes('这是文本框')) {
+    problems.push('文本框没有显示输入的文字')
+  }
+
+  await page.locator('.pdf-annotation.is-text').first().click({ button: 'right' })
+  await page.waitForSelector('.context-menu', { timeout: 5000 })
+  const edit = page.locator('.context-menu-item', { hasText: '编辑文本' })
+  if ((await edit.count()) !== 1) problems.push('文本框右键缺少「编辑文本」')
+  await edit.first().click()
+  await page.waitForSelector('[data-testid="pdf-note-input"]', { timeout: 5000 })
+  await page.locator('[data-testid="pdf-note-input"]').fill('改过的文本框')
+  await page.locator('[data-testid="pdf-note-save"]').click()
+  await page.waitForTimeout(700)
+  const edited = await page.evaluate(() => window.__cardState.find((item) => item.id === window.__cardState.at(-1)?.id)?.excerpt ?? '')
+  if (edited !== '改过的文本框') problems.push(`文本框编辑没有写回：${edited}`)
+  if (!(await page.locator('.pdf-text-note-body').first().innerText()).includes('改过的文本框')) {
+    problems.push('编辑后页面文字没有更新')
+  }
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(600)
+  if ((await page.locator('.pdf-text-note-body').first().innerText()).includes('改过的文本框')) {
+    problems.push('撤销文本编辑没有恢复旧文字')
+  }
+  await page.keyboard.press('Meta+Shift+z')
+  await page.waitForTimeout(600)
+  if (!(await page.locator('.pdf-text-note-body').first().innerText()).includes('改过的文本框')) {
+    problems.push('重做文本编辑没有写回')
+  }
+
+  if (process.env.SHOT) await page.screenshot({ path: '/tmp/text-annotation.png' })
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'text-annotation', created }, null, 2))
   process.exit(problems.length ? 1 : 0)
 }
 

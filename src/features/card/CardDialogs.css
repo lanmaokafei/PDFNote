@@ -493,3 +493,28 @@
   font-size: 10.5px;
   line-height: 1.6;
 }
+
+.card-note-draft label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.card-note-draft label span {
+  color: #55635a;
+  font-size: 11px;
+}
+
+.card-note-draft textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 10px 12px;
+  border: 1px solid #dbe4d6;
+  border-radius: 9px;
+  color: #33463a;
+  background: #fbfcf8;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.6;
+  resize: vertical;
+}

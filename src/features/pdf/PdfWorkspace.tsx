@@ -64,6 +64,7 @@ import {
   Search,
   Sparkles,
   Square,
+  StickyNote,
   Tag,
   TextCursorInput,
   Trash2,
@@ -72,7 +73,7 @@ import {
 } from 'lucide-react'
 import { hintCard } from '../../services/ai'
 import { ensurePageIndex } from './pageTextIndex'
-import { LinkDialog, MergeDialog, TableRecognizeDialog, TagDialog } from '../card/CardDialogs'
+import { LinkDialog, MergeDialog, TableRecognizeDialog, TagDialog, TextNoteDialog } from '../card/CardDialogs'
 import { useCardStore } from '../../store/cardStore'
 import { REVIEW_SCHEDULE_EVENT, reviewCard, type ReviewScheduleChange } from '../review/scheduler'
 import { PdfPage, type CreatedAnnotation, type PageSize, type PdfContextAction, type PdfTool } from './PdfPage'
@@ -220,6 +221,11 @@ export function PdfWorkspace({
   const [scale, setScale] = useState(() => readScale(document.id))
   const scaleRef = useRef(scale)
   const [tool, setTool] = useState<PdfTool>('select')
+  const [textDraft, setTextDraft] = useState<{
+    page?: PDFPageProxy
+    rect: NormalizedBBox
+    cardId?: string
+  } | null>(null)
   const [currentPage, setCurrentPage] = useState(1)
   const [pageInput, setPageInput] = useState('1')
   const [visiblePages, setVisiblePages] = useState<Set<number>>(new Set())
@@ -1447,6 +1453,55 @@ export function PdfWorkspace({
     }
   }, [activeCanvasId, aiReady, aiTimeoutSecs, createCard, creating, document.id, invalidateAnnotations, recallMode, tocMap, tool])
 
+  const openTextNote = (page: PDFPageProxy, rect: NormalizedBBox) => {
+    setTextDraft({ page, rect })
+  }
+
+  const openTextEdit = (annotation: Annotation) => {
+    setTextDraft({ rect: annotation.geometry.rects[0], cardId: annotation.card_id })
+  }
+
+  const saveTextNote = async (raw: string) => {
+    if (!textDraft) return
+    const value = raw.trim()
+    if (!value) return
+    try {
+      if (textDraft.cardId) {
+        const card = cardsById[textDraft.cardId]
+        if (!card) throw new Error('卡片不存在，可能已被删除')
+        const write = async (excerpt: string) => {
+          await updateCardContent({
+            id: card.id,
+            question: card.question,
+            excerpt,
+            user_note: card.user_note,
+          })
+          callbacksRef.current.onCardsChanged()
+          await loadCards()
+        }
+        await write(value)
+        pushUndo({
+          label: '编辑文本标注',
+          undo: async () => {
+            await write(card.excerpt)
+            setNotice('已撤销文本标注编辑。')
+          },
+          redo: async () => {
+            await write(value)
+            setNotice('已重新写入文本标注。')
+          },
+        })
+        setNotice('文本标注已更新。')
+      } else if (textDraft.page) {
+        await handleCreate(textDraft.page, textDraft.rect, value, undefined, undefined, { kind: 'text' })
+      }
+      setTextDraft(null)
+    } catch (reason) {
+      setOperationError(`文本标注保存失败：${errorMessage(reason)}`)
+      throw reason
+    }
+  }
+
   const handleMove = useCallback((annotation: Annotation, geometry: AnnotationGeometry, bbox: NormalizedBBox) => {
     const requestId = (moveRequestsRef.current.get(annotation.id) ?? 0) + 1
     moveRequestsRef.current.set(annotation.id, requestId)
@@ -1677,10 +1732,25 @@ export function PdfWorkspace({
     const nextNote = mode === 'append'
       ? [card.user_note.trim(), markdown].filter(Boolean).join('\n\n')
       : card.user_note
-    await updateCardContent({ id: card.id, question: card.question, excerpt: nextExcerpt, user_note: nextNote })
-    if (selectedAnnotation && selectedAnnotation.card_id === card.id) invalidateAnnotations(selectedAnnotation.page)
-    callbacksRef.current.onCardsChanged()
-    await loadCards()
+    const previous = { excerpt: card.excerpt, note: card.user_note }
+    const write = async (excerpt: string, note: string) => {
+      await updateCardContent({ id: card.id, question: card.question, excerpt, user_note: note })
+      if (selectedAnnotation && selectedAnnotation.card_id === card.id) invalidateAnnotations(selectedAnnotation.page)
+      callbacksRef.current.onCardsChanged()
+      await loadCards()
+    }
+    await write(nextExcerpt, nextNote)
+    pushUndo({
+      label: mode === 'replace' ? '替换摘录（表格）' : '追加表格到笔记',
+      undo: async () => {
+        await write(previous.excerpt, previous.note)
+        setNotice('已撤销表格写入。')
+      },
+      redo: async () => {
+        await write(nextExcerpt, nextNote)
+        setNotice(mode === 'replace' ? '已重新替换摘录。' : '已重新追加表格。')
+      },
+    })
     setTableDraft(null)
     setNotice(mode === 'replace'
       ? '已用 Markdown 表格替换摘录，请核对表头与单元格。'
@@ -2161,6 +2231,9 @@ export function PdfWorkspace({
       case 'delete-annotation':
         setDeleteTarget(action.annotation)
         break
+      case 'edit-note':
+        openTextEdit(action.annotation)
+        break
       case 'reveal':
         handleReveal(action.annotationIds)
         break
@@ -2267,6 +2340,7 @@ export function PdfWorkspace({
           <button type="button" className={tool === 'highlight' ? 'is-active' : ''} aria-pressed={tool === 'highlight'} onClick={() => setTool('highlight')} disabled={recallMode}>高亮</button>
           <button type="button" data-testid="pdf-tool-underline" className={tool === 'underline' ? 'is-active' : ''} aria-pressed={tool === 'underline'} onClick={() => setTool('underline')} disabled={recallMode || firstPass} title={firstPass ? '粗读只标关键词，精读再划下划线' : '下划线：拖过一段文字，按行划线'}>下划线</button>
           <button type="button" className={tool === 'rectangle' ? 'is-active' : ''} aria-pressed={tool === 'rectangle'} onClick={() => setTool('rectangle')} disabled={recallMode || firstPass} title={firstPass ? '粗读只标关键词，精读再框选' : undefined}>矩形</button>
+          <button type="button" data-testid="pdf-tool-note" className={tool === 'note' ? 'is-active' : ''} aria-pressed={tool === 'note'} onClick={() => setTool('note')} disabled={recallMode || firstPass} title={firstPass ? '粗读只标关键词，精读再放文本框' : '文本框：拖出一块区域并输入文字'}>文本</button>
           <button type="button" className={tool === 'text' ? 'is-active' : ''} aria-pressed={tool === 'text'} onClick={() => setTool('text')} disabled={recallMode || firstPass} title={firstPass ? '粗读只标关键词，精读再拖选文字' : undefined}>文字</button>
           <button type="button" data-testid="pdf-search-open" onClick={openSearch} disabled={!pdf} title="全书搜索（⌘⇧F）">搜索</button>
         </div>
@@ -2433,6 +2507,7 @@ export function PdfWorkspace({
                   onSize={handleSize}
                   onSelect={(annotation) => setSelectedAnnotationId(annotation.id)}
                   onCreate={handleCreate}
+                  onCreateNote={openTextNote}
                   onMove={handleMove}
                   onReveal={handleReveal}
                   onContextAction={handleContextAction}
@@ -2528,7 +2603,7 @@ export function PdfWorkspace({
             <div className="pdf-inspector-empty">
               <span className="pdf-inspector-symbol">{recallMode ? '?' : '“”'}</span>
               <strong>{recallMode ? (clozeEnabled ? '点遮挡块挖空' : '先回忆，再揭示') : '选择一条标注'}</strong>
-              <p>{recallMode ? (clozeEnabled ? '遮挡块盖住了关键内容。点开后补全空，答对会自动揭示原文并进入评分。' : '遮挡块已覆盖当前标注。点击揭示摘录，然后完成一次评分。') : tool === 'text' ? '像 Word 一样拖选文字，选中后可复制或直接建卡。' : tool === 'select' ? '点击标注查看摘录，或拖拽调整位置。' : '在页面上按下并拖拽，创建一条新标注。'}</p>
+              <p>{recallMode ? (clozeEnabled ? '遮挡块盖住了关键内容。点开后补全空，答对会自动揭示原文并进入评分。' : '遮挡块已覆盖当前标注。点击揭示摘录，然后完成一次评分。') : tool === 'note' ? '拖出一块区域，输入要固定在页面上的文字。' : tool === 'text' ? '像 Word 一样拖选文字，选中后可复制或直接建卡。' : tool === 'select' ? '点击标注查看摘录，或拖拽调整位置。' : '在页面上按下并拖拽，创建一条新标注。'}</p>
             </div>
           )}
 
@@ -2610,6 +2685,7 @@ export function PdfWorkspace({
             <button type="button" onClick={() => { if (selectedAnnotation) setTagTarget(selectedAnnotation.card_id) }} disabled={!selectedAnnotation} title="给选中标注的卡片加标签"><Tag size={17} /><span>标签</span></button>
             <button type="button" onClick={() => { if (selectedAnnotation) setLinkTarget(selectedAnnotation.card_id) }} disabled={!selectedAnnotation} title="把选中卡片关联到其他卡片"><Link2 size={17} /><span>链接</span></button>
             <button type="button" className={tool === 'rectangle' ? 'is-active' : ''} onClick={() => setTool('rectangle')} disabled={recallMode || firstPass} aria-pressed={tool === 'rectangle'} title={firstPass ? '粗读只标关键词，精读再框选' : '矩形框选'}><Square size={17} /><span>框架</span></button>
+            <button type="button" data-testid="pdf-dock-note" className={tool === 'note' ? 'is-active' : ''} onClick={() => setTool('note')} disabled={recallMode || firstPass} aria-pressed={tool === 'note'} title="文本框：拖出区域并输入文字"><StickyNote size={17} /><span>文本</span></button>
             <button type="button" className={tool === 'ink' ? 'is-active' : ''} onClick={() => { setTool(tool === 'ink' ? 'select' : 'ink'); setInkErase(false) }} disabled={firstPass} aria-pressed={tool === 'ink'} title={firstPass ? '粗读只标关键词，精读再手写' : '手写墨迹'}><PenLine size={17} /><span>墨迹</span></button>
             <button type="button" onClick={() => setMergeOpen(true)} disabled={cardList.length < 2} title="合并多张卡片"><Merge size={17} /><span>合并</span></button>
             {recallMode && (
@@ -2731,6 +2807,15 @@ export function PdfWorkspace({
           cards={cardList}
           onClose={() => setLinkTarget(null)}
           onChanged={() => callbacksRef.current.onCardsChanged()}
+        />
+      )}
+
+      {textDraft && (
+        <TextNoteDialog
+          title={textDraft.cardId ? '编辑文本标注' : '添加文本标注'}
+          initial={textDraft.cardId ? (cardsById[textDraft.cardId]?.excerpt ?? '') : ''}
+          onClose={() => setTextDraft(null)}
+          onSave={saveTextNote}
         />
       )}
 

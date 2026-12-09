@@ -654,6 +654,67 @@ interface TableRecognizeDialogProps {
  * 识别是一次模型调用，结果可能错行错列；直接覆盖摘录会丢原文，所以这里给可编辑的
  * Markdown 预览，并区分「替换摘录」和「追加到笔记」两种写法。
  */
+interface TextNoteDialogProps {
+  title: string
+  initial: string
+  onClose: () => void
+  onSave: (text: string) => Promise<void>
+}
+
+/** PDF 页面上的文本框：创建与编辑共用，保存时交给工作区写卡片。 */
+export function TextNoteDialog({ title, initial, onClose, onSave }: TextNoteDialogProps) {
+  const [text, setText] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function save() {
+    const value = text.trim()
+    if (!value || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await onSave(value)
+      onClose()
+    } catch (reason) {
+      setError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <DialogShell
+      eyebrow="PDF NOTE"
+      title={title}
+      description="文字会固定显示在页面这块区域上，并同步为卡片摘录。"
+      onClose={onClose}
+      footer={(
+        <>
+          <button type="button" onClick={onClose} disabled={busy} data-testid="pdf-note-cancel">取消</button>
+          <button type="button" className="is-primary" onClick={() => void save()} disabled={busy || !text.trim()} data-testid="pdf-note-save">
+            {busy ? '保存中…' : '保存'}
+          </button>
+        </>
+      )}
+    >
+      <div className="card-note-draft" data-testid="pdf-note-dialog">
+        <label>
+          <span>文本内容</span>
+          <textarea
+            autoFocus
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            rows={5}
+            data-testid="pdf-note-input"
+            disabled={busy}
+          />
+        </label>
+      </div>
+      {error && <p className="card-dialog-error">{error}</p>}
+    </DialogShell>
+  )
+}
+
 export function TableRecognizeDialog({ card, markdown, onClose, onApply }: TableRecognizeDialogProps) {
   const [text, setText] = useState(markdown)
   const [busy, setBusy] = useState(false)

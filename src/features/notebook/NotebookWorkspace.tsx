@@ -34,6 +34,7 @@ import {
   listLayers,
   listNotebookInks,
   listNotebooks,
+  reorderLayers,
   insertNotebookPage,
   deleteNotebookPage,
   moveNotebookPage,
@@ -374,6 +375,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
   const [pages, setPages] = useState(Math.max(1, notebook.page_count || INITIAL_PAGES))
   const [currentPage, setCurrentPage] = useState(1)
   const [confirmPageDelete, setConfirmPageDelete] = useState(false)
+  const [dragLayerId, setDragLayerId] = useState<string | null>(null)
   const [layersOpen, setLayersOpen] = useState(true)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -446,6 +448,33 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       onNotebookUpdated(updated)
     } catch (reason) {
       setError(errorMessage(reason))
+    }
+  }
+
+  async function applyLayerOrder(ids: string[]) {
+    const saved = await reorderLayers('notebook', notebook.id, ids)
+    setLayers(saved)
+  }
+
+  async function moveLayer(dragId: string, targetId: string) {
+    if (dragId === targetId) return
+    const from = layers.findIndex((layer) => layer.id === dragId)
+    const to = layers.findIndex((layer) => layer.id === targetId)
+    if (from < 0 || to < 0) return
+    const next = [...layers]
+    const [moved] = next.splice(from, 1)
+    next.splice(to, 0, moved)
+    const before = layers.map((layer) => layer.id)
+    const after = next.map((layer) => layer.id)
+    try {
+      await applyLayerOrder(after)
+      pushUndo({
+        label: '图层排序',
+        undo: async () => { await applyLayerOrder(before) },
+        redo: async () => { await applyLayerOrder(after) },
+      })
+    } catch (reason) {
+      setError(`图层排序失败：${errorMessage(reason)}`)
     }
   }
 
@@ -981,8 +1010,24 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
               {layers.map((layer) => (
                 <div
                   key={layer.id}
-                  className={`notebook-layer${layer.id === activeLayerId ? ' is-active' : ''}`}
+                  className={`notebook-layer${layer.id === activeLayerId ? ' is-active' : ''}${dragLayerId === layer.id ? ' is-dragging' : ''}`}
                   data-layer-id={layer.id}
+                  draggable={renamingLayer !== layer.id}
+                  onDragStart={(event) => {
+                    setDragLayerId(layer.id)
+                    event.dataTransfer.effectAllowed = 'move'
+                    event.dataTransfer.setData('text/plain', layer.id)
+                  }}
+                  onDragOver={(event) => {
+                    if (dragLayerId) event.preventDefault()
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    const source = dragLayerId || event.dataTransfer.getData('text/plain')
+                    if (source) void moveLayer(source, layer.id)
+                    setDragLayerId(null)
+                  }}
+                  onDragEnd={() => setDragLayerId(null)}
                 >
                   {renamingLayer === layer.id ? (
                     <input

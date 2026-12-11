@@ -512,6 +512,16 @@
 }
 
 .notebook-layer.is-active { border-color: #c3d2b7; background: #eef3e7; }
+.notebook-layer[draggable="true"] { cursor: grab; }
+.notebook-layer.is-dragging { opacity: .55; }
+.notebook-layer.is-dragging::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 1px dashed #a9bd9c;
+  border-radius: 6px;
+  pointer-events: none;
+}
 
 .notebook-layer-name {
   flex: 1;

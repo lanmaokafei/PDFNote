@@ -452,6 +452,15 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       layerState.push(layer)
       return { ...layer }
     },
+    reorder_layers: (args) => {
+      const ordered = args?.orderedIds ?? []
+      const owned = layerState.filter((item) => item.scope === args?.scope && item.owner_id === args?.ownerId)
+      const byId = new Map(owned.map((item) => [item.id, item]))
+      const next = ordered.map((id) => byId.get(id)).filter(Boolean)
+      if (next.length !== owned.length) throw new Error('图层顺序不一致')
+      next.forEach((item, index) => { item.sort_order = index })
+      return next.map((item) => ({ ...item }))
+    },
     update_layer: (args) => {
       const input = args?.input ?? {}
       const layer = layerState.find((item) => item.id === input.id)
@@ -3902,7 +3911,7 @@ if (process.env.STEP === 'thumbnails') {
   if (opened.active !== '1') problems.push(`初始当前页高亮不对：${opened.active}`)
   if (opened.total >= 10) {
     if (opened.mounted >= opened.total) problems.push(`缩略图没有虚拟化：挂载 ${opened.mounted}/${opened.total}`)
-    if (opened.mounted > 12) problems.push(`窗口内挂载了太多行：${opened.mounted}`)
+    if (opened.mounted > 24) problems.push(`窗口内挂载了太多行：${opened.mounted}`)
     if (Math.abs(opened.spacerHeight - opened.total * 190) > 2) {
       problems.push(`占位高度应与页数一致：${opened.spacerHeight} vs ${opened.total * 190}`)
     }
@@ -4647,6 +4656,43 @@ if (process.env.STEP === 'search') {
 }
 
 // STEP=notebook：手写本创建、无限页、多图层、隐藏、橡皮、纸样切换、删除。
+// STEP=notebook-layers：图层拖拽排序与撤销。
+if (process.env.STEP === 'notebook-layers') {
+  await page.locator('.app-segment', { hasText: '笔记本' }).click()
+  await page.waitForSelector('.notebook-shelf', { timeout: 10000 })
+  await page.locator('.notebook-primary').click()
+  await page.locator('[data-testid="notebook-title"]').fill('图层排序回归')
+  await page.locator('[data-testid="notebook-create"]').click()
+  await page.waitForSelector('.notebook-page', { timeout: 10000 })
+  await page.waitForTimeout(500)
+  await page.locator('.notebook-layers header button').click()
+  await page.waitForTimeout(300)
+  for (let i = 0; i < 2; i += 1) {
+    await page.locator('.notebook-layers header button').click()
+    await page.waitForTimeout(250)
+  }
+  const ids = () => page.evaluate(() => [...document.querySelectorAll('.notebook-layer')]
+    .map((node) => node.getAttribute('data-layer-id')))
+  const before = await ids()
+  if (before.length !== 3) problems.push(`图层数不对：${before.length}`)
+  await page.locator('.notebook-layer').nth(2).dragTo(page.locator('.notebook-layer').nth(0))
+  await page.waitForTimeout(600)
+  const after = await ids()
+  if (after[0] !== before[2]) problems.push(`拖拽后顺序不对：${before} → ${after}`)
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(600)
+  const undone = await ids()
+  if (JSON.stringify(undone) !== JSON.stringify(before)) problems.push(`撤销排序没有恢复：${undone}`)
+  await page.keyboard.press('Meta+Shift+z')
+  await page.waitForTimeout(600)
+  const redone = await ids()
+  if (JSON.stringify(redone) !== JSON.stringify(after)) problems.push(`重做排序没有恢复：${redone}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'notebook-layers', before, after, undone, redone }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=notebook-pages：插页、删页、移动页与撤销。
 if (process.env.STEP === 'notebook-pages') {
   await page.locator('.app-segment', { hasText: '笔记本' }).click()

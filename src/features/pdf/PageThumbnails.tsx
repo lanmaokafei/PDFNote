@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from './pdfjs'
 import { THUMB_ROW_HEIGHT, thumbRowTop, thumbWindow } from './thumbVirtual'
 
+/** 缩略图 dataURL 的内存上限；超过后按最久未用淘汰。 */
+const THUMB_CACHE_LIMIT = 120
+
 interface PageThumbnailsProps {
   pdf: PDFDocumentProxy | null
   pageCount: number
@@ -27,7 +30,15 @@ export function PageThumbnails({ pdf, pageCount, currentPage, onSelect, onClose 
   const frameRef = useRef(0)
 
   const renderThumb = useCallback((page: number) => {
-    if (!pdf || cacheRef.current.has(page) || pendingRef.current.has(page)) return
+    if (!pdf || pendingRef.current.has(page)) return
+    const cached = cacheRef.current.get(page)
+    if (cached) {
+      // 命中缓存时刷新 LRU 顺序，并补回被淘汰的 state。
+      cacheRef.current.delete(page)
+      cacheRef.current.set(page, cached)
+      setThumbs((current) => (current[page] === cached ? current : { ...current, [page]: cached }))
+      return
+    }
     pendingRef.current.add(page)
     // 串行渲染：和主视图共用 pdf.js worker，并发会让正在滚动的主页面卡顿。
     queueRef.current = queueRef.current.then(async () => {
@@ -45,6 +56,17 @@ export function PageThumbnails({ pdf, pageCount, currentPage, onSelect, onClose 
         await target.render({ canvas, canvasContext: context, viewport }).promise
         const url = canvas.toDataURL('image/jpeg', 0.72)
         cacheRef.current.set(page, url)
+        while (cacheRef.current.size > THUMB_CACHE_LIMIT) {
+          const oldest = cacheRef.current.keys().next().value
+          if (oldest === undefined) break
+          cacheRef.current.delete(oldest)
+          setThumbs((current) => {
+            if (!(oldest in current)) return current
+            const next = { ...current }
+            delete next[oldest]
+            return next
+          })
+        }
         setThumbs((current) => ({ ...current, [page]: url }))
         target.cleanup()
       } catch {

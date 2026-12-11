@@ -7,7 +7,7 @@
 
 /** 一行 = 缩略图 182px + 间距 8px；改 CSS 时必须同步这里。 */
 export const THUMB_ROW_HEIGHT = 190
-export const THUMB_OVERSCAN = 3
+export const THUMB_OVERSCAN = 6
 
 export interface ThumbWindow {
   /** 起始下标（0 基，含）。 */

@@ -1493,6 +1493,16 @@ pub fn list_layers(
 }
 
 #[tauri::command]
+pub fn reorder_layers(
+    state: State<'_, AppState>,
+    scope: String,
+    owner_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<models::Layer>, String> {
+    notebooks::reorder_layers(&state, scope, owner_id, ordered_ids)
+}
+
+#[tauri::command]
 pub fn create_layer(
     state: State<'_, AppState>,
     input: models::CreateLayerInput,

@@ -145,6 +145,7 @@ pub fn run() {
             commands::move_notebook_page,
             commands::list_layers,
             commands::create_layer,
+            commands::reorder_layers,
             commands::update_layer,
             commands::delete_layer,
             commands::list_notebook_inks,

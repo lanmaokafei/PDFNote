@@ -9,7 +9,7 @@
 
 ## 0.79–0.81 批次：下划线、缩略图、FTS5、缩放记忆、表格预览、深色封面、手写本文字层/撤销/页管理、PDF 文本框、单文档备份（已发布）
 
-基线：0.81.0。单测 **356**（45 files）、Rust **164 + 3 ignored**、回归脚本 **69 个 STEP**、schema **v23**。
+基线：0.81.0。单测 **356**（45 files）、Rust **165 + 3 ignored**、回归脚本 **70 个 STEP**、schema **v23**。
 
 | 范围 | 命令 | 结果 |
 | --- | --- | --- |
@@ -26,6 +26,8 @@
 | PDF 缩放记忆 | `STEP=zoom-memory` | 新书 100%；两次放大到 120% 并落盘 `pdfnote.pdf.scale.doc1=1.2`；整页刷新重开仍 120%；点「恢复 100%」再刷新仍 100% |
 | 表格识别预览 | `AI_READY=1 STEP=table-recognize` | 标注右键菜单出现「识别表格」；预览阶段不动卡片；取消不写；「追加到笔记」保留摘录；「替换摘录」写入 Markdown；⌘Z 撤销恢复原摘录、⇧⌘Z 重做 |
 | 单文档备份 | `cargo test --lib document_bundle` | 快照只含目标文档与卡片；其它文档/手写本被裁掉；manifest `scope=document`；合并导入到空库成功；覆盖恢复被拒绝 |
+| 图层拖拽排序（0.82） | `STEP=notebook-layers`、`cargo test --lib reorder_layers` | 三层拖到首位后顺序变化；撤销恢复原顺序、重做再变；后端拒绝未知图层 |
+| 缩略图 LRU（0.82） | `STEP=thumbnails` | 预取上下 6 行；缓存超过 120 页淘汰最久未用；关闭侧栏释放 |
 | 手写本页管理（schema v23） | `STEP=notebook-pages`、`cargo test --lib notebooks::tests::page` | 初始 4 页；插页后 5 页且墨迹后移；上移页序变化；删页清墨迹；撤销恢复页数与墨迹、重做再删；页数只能增长 |
 | PDF 文本框 | `STEP=text-annotation` | 工具坞「文本」拖出区域 → 输入并保存为 `kind='text'` 标注；页面显示文字并同步卡片摘录；右键「编辑文本」可改；编辑撤销/重做生效 |
 | 深色封面 | `STEP=dark-shots` | 资料库封面改为低亮度同色系，标题 `#e6efe2`、标题与书脊/装饰线均可见 |

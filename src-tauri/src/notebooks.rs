@@ -331,6 +331,56 @@ pub fn list_layers(state: &AppState, scope: String, owner_id: String) -> Result<
     Ok(layers)
 }
 
+/// 一次事务内重排图层；ordered_ids 必须与现有图层集合完全一致。
+pub fn reorder_layers(
+    state: &AppState,
+    scope: String,
+    owner_id: String,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<Layer>, String> {
+    validate_scope(&scope)?;
+    if ordered_ids.is_empty() {
+        return Err("图层顺序不能为空".into());
+    }
+    let mut database = state.db()?;
+    let transaction = database.transaction().map_err(|error| error.to_string())?;
+    let existing: Vec<String> = transaction
+        .prepare("SELECT id FROM layers WHERE scope = ?1 AND owner_id = ?2")
+        .map_err(|error| error.to_string())?
+        .query_map(params![scope, owner_id], |row| row.get(0))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    if existing.len() != ordered_ids.len() {
+        return Err("图层顺序与现有图层数量不一致".into());
+    }
+    let existing_set: std::collections::HashSet<&String> = existing.iter().collect();
+    if !ordered_ids.iter().all(|id| existing_set.contains(id)) {
+        return Err("图层顺序包含未知图层".into());
+    }
+    for (index, id) in ordered_ids.iter().enumerate() {
+        transaction
+            .execute(
+                "UPDATE layers SET sort_order = ?1 WHERE id = ?2",
+                params![index as i64, id],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    let mut statement = transaction
+        .prepare(&format!(
+            "SELECT {LAYER_COLUMNS} FROM layers WHERE scope = ?1 AND owner_id = ?2 ORDER BY sort_order, created_at, id"
+        ))
+        .map_err(|error| error.to_string())?;
+    let layers = statement
+        .query_map(params![scope, owner_id], layer_from_row)
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    drop(statement);
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(layers)
+}
+
 pub fn create_layer(state: &AppState, input: CreateLayerInput) -> Result<Layer, String> {
     validate_scope(&input.scope)?;
     let mut database = state.db()?;
@@ -724,6 +774,35 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("too long"));
+    }
+
+    #[test]
+    fn reorder_layers_persists_order() {
+        let (_directory, state) = test_state();
+        let created = notebook(&state);
+        let second = create_layer(
+            &state,
+            CreateLayerInput { scope: "notebook".into(), owner_id: created.id.clone(), name: "图层 2".into(), id: None, sort_order: None },
+        )
+        .unwrap();
+        let first = list_layers(&state, "notebook".into(), created.id.clone()).unwrap()[0].clone();
+        let reordered = reorder_layers(
+            &state,
+            "notebook".into(),
+            created.id.clone(),
+            vec![second.id.clone(), first.id.clone()],
+        )
+        .unwrap();
+        assert_eq!(reordered[0].id, second.id);
+        assert_eq!(reordered[1].id, first.id);
+        let error = reorder_layers(
+            &state,
+            "notebook".into(),
+            created.id,
+            vec![second.id, "missing".into()],
+        )
+        .unwrap_err();
+        assert!(error.contains("未知图层"));
     }
 
     #[test]

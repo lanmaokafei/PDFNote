@@ -637,6 +637,11 @@ export async function listLayers(scope: LayerScope, ownerId: string): Promise<La
   return invoke('list_layers', { scope, ownerId })
 }
 
+export async function reorderLayers(scope: LayerScope, ownerId: string, orderedIds: string[]): Promise<Layer[]> {
+  desktopOnly()
+  return invoke('reorder_layers', { scope, ownerId, orderedIds })
+}
+
 export async function createLayer(
   scope: LayerScope,
   ownerId: string,

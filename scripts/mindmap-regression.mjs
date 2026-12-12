@@ -3828,27 +3828,60 @@ if (process.env.STEP === 'dark-shots') {
     await page.locator('[data-testid="theme-toggle"]').click()
     await page.waitForTimeout(400)
   }
+  const auditBright = async (label) => {
+    const items = await page.evaluate(() => {
+      const excluded = '.pdf-page, .notebook-page, .pdf-thumb, .document-cover, canvas, img'
+      const rows = []
+      for (const el of document.querySelectorAll('*')) {
+        if (!(el instanceof HTMLElement) || el.closest(excluded)) continue
+        const rect = el.getBoundingClientRect()
+        if (rect.width < 36 || rect.height < 18 || rect.bottom < 0 || rect.top > innerHeight) continue
+        const css = getComputedStyle(el)
+        if (css.visibility === 'hidden' || css.display === 'none' || Number(css.opacity) < 0.5) continue
+        const match = css.backgroundColor.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/)
+        if (!match) continue
+        const [r, g, b] = [Number(match[1]), Number(match[2]), Number(match[3])]
+        const alpha = match[4] === undefined ? 1 : Number(match[4])
+        if (alpha < 0.5) continue
+        const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        if (luminance < 200) continue
+        rows.push({
+          tag: el.tagName.toLowerCase(),
+          cls: (el.className || '').toString().slice(0, 70),
+          bg: css.backgroundColor,
+          w: Math.round(rect.width),
+          h: Math.round(rect.height),
+        })
+      }
+      return rows.slice(0, 20)
+    })
+    if (items.length) console.log('DARK_BRIGHT', label, JSON.stringify(items))
+  }
   await page.waitForSelector('.document-card', { timeout: 10000 })
   await page.screenshot({ path: '/tmp/dark-library.png' })
+  await auditBright('library')
 
   await page.locator('.app-segment').filter({ hasText: '卡片盒' }).first().click()
   await page.waitForSelector('.board-card', { timeout: 10000 })
   await page.waitForTimeout(400)
   await page.screenshot({ path: '/tmp/dark-board.png' })
-
+  await auditBright('board')
   await page.locator('.app-segment').filter({ hasText: '复习' }).first().click()
   await page.waitForTimeout(700)
   await page.screenshot({ path: '/tmp/dark-review.png' })
+  await auditBright('review')
 
   await page.locator('.app-segment').filter({ hasText: '笔记本' }).first().click()
   await page.waitForSelector('.notebook-shelf', { timeout: 10000 })
   await page.waitForTimeout(400)
   await page.screenshot({ path: '/tmp/dark-notebook.png' })
+  await auditBright('notebook')
 
   await page.locator('.app-segment').filter({ hasText: '脑图' }).first().click()
   await page.waitForFunction(() => document.querySelectorAll('.mindmap-node').length > 0, null, { timeout: 120000 })
   await page.waitForTimeout(900)
   await page.screenshot({ path: '/tmp/dark-mindmap.png' })
+  await auditBright('mindmap')
   console.log(JSON.stringify(await page.evaluate(() => {
     const pick = (sel) => {
       const el = document.querySelector(sel)
@@ -3870,11 +3903,13 @@ if (process.env.STEP === 'dark-shots') {
   await page.waitForSelector('.pdf-annotation-layer', { timeout: 30000 })
   await page.waitForTimeout(1200)
   await page.screenshot({ path: '/tmp/dark-pdf.png' })
+  await auditBright('pdf')
 
   await page.locator('.app-segment-action[aria-label="设置"]').click()
   await page.waitForSelector('.settings-dialog', { timeout: 5000 })
   await page.waitForTimeout(400)
   await page.screenshot({ path: '/tmp/dark-settings.png' })
+  await auditBright('settings')
 
   await browser.close()
   console.log(JSON.stringify({ problems, step: 'dark-shots' }, null, 2))

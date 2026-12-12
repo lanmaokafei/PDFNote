@@ -30,6 +30,7 @@
 | 缩略图 LRU（0.82） | `STEP=thumbnails` | 预取上下 6 行；缓存超过 120 页淘汰最久未用；关闭侧栏释放 |
 | 手写本页管理（schema v23） | `STEP=notebook-pages`、`cargo test --lib notebooks::tests::page` | 初始 4 页；插页后 5 页且墨迹后移；上移页序变化；删页清墨迹；撤销恢复页数与墨迹、重做再删；页数只能增长 |
 | PDF 文本框 | `STEP=text-annotation` | 工具坞「文本」拖出区域 → 输入并保存为 `kind='text'` 标注；页面显示文字并同步卡片摘录；右键「编辑文本」可改；编辑撤销/重做生效 |
+| 深色审计（0.82） | `STEP=dark-shots` | 资料库/卡片盒/复习/笔记本/脑图/PDF/设置截图；面积 ≥36×18、亮度 ≥200 的非纸面元素为 0；卡片盒下拉/开关、脑图切换器、学习双栏底色、设置测试按钮已修 |
 | 深色封面 | `STEP=dark-shots` | 资料库封面改为低亮度同色系，标题 `#e6efe2`、标题与书脊/装饰线均可见 |
 | 手写本 PDF 文字层 | `STEP=notebook`、`cargo test --lib pdf::` | 导出选项默认勾选；每页 `lines` 1 行「手写笔记」；PDF 含 Type0 + Identity-H + ToUnicode、`3 Tr`、中文十六进制；命令层透传 lines；PDFKit `findString("能量工厂")=1`、不存在的词=0 |
 | 类型 / 单测 / Lint / 构建 | `npx tsc -b`、`npx vitest run`、`npx oxlint`、`npm run build` | 0 错误；356 通过；0 warning；构建通过 |

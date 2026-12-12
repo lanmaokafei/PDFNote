@@ -1403,3 +1403,53 @@ html[data-theme="dark"] .global-search-history-item:hover {
   border-color: #4a5f4a;
   background: #26332a;
 }
+
+/* M6 深色审计：卡片盒下拉容器 / 开关、脑图切换器、学习双栏底色、设置测试按钮。 */
+html[data-theme="dark"] .board-select,
+html[data-theme="dark"] .board-toggle {
+  border-color: var(--dk-line);
+  background: var(--dk-surface);
+  color: var(--dk-text-soft);
+}
+
+html[data-theme="dark"] .board-select span {
+  color: var(--dk-muted);
+}
+
+html[data-theme="dark"] .board-select select {
+  color: var(--dk-text);
+  background: transparent;
+}
+
+html[data-theme="dark"] .board-toggle.is-active {
+  border-color: #4d6350;
+  color: #e6efe2;
+  background: #26302a;
+}
+
+html[data-theme="dark"] .mindmap-mode-switch,
+html[data-theme="dark"] .mindmap-view-switch {
+  background: var(--dk-surface-2);
+}
+
+html[data-theme="dark"] .mindmap-mode-switch button,
+html[data-theme="dark"] .mindmap-view-switch button {
+  color: var(--dk-text-soft);
+}
+
+html[data-theme="dark"] .mindmap-mode-switch button.active,
+html[data-theme="dark"] .mindmap-view-switch button.is-active {
+  color: #eef5ea;
+  background: #354b3c;
+}
+
+html[data-theme="dark"] .study-pane.is-pdf,
+html[data-theme="dark"] .study-pane.is-mindmap {
+  background: var(--dk-bg);
+}
+
+html[data-theme="dark"] .settings-test-button {
+  border-color: var(--dk-line) !important;
+  color: var(--dk-text) !important;
+  background: var(--dk-surface-3) !important;
+}

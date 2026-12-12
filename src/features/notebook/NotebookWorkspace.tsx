@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Eraser,
   Eye,
+  Highlighter,
   EyeOff,
   Download,
   Layers,
@@ -359,7 +360,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
   const [undoBusy, setUndoBusy] = useState(false)
   const noticeTimer = useRef<number | null>(null)
   const [activeLayerId, setActiveLayerId] = useState('')
-  const [tool, setTool] = useState<'pen' | 'eraser'>('pen')
+  const [tool, setTool] = useState<'pen' | 'eraser' | 'highlight'>('pen')
   const [color, setColor] = useState(INK_COLORS[0])
   const [width, setWidth] = useState(() => readSizePreference('pen'))
   const [eraserSize, setEraserSize] = useState(() => readSizePreference('eraser'))
@@ -596,7 +597,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
   const saveStroke = useCallback(async (
     page: number,
     bbox: NormalizedBBox,
-    style: { color: string; width: number; points: Array<[number, number]> },
+    style: { color: string; width: number; points: Array<[number, number]>; highlight?: boolean },
   ) => {
     if (!activeLayerId) return
     const input: CreateNotebookInkInput = {
@@ -1160,6 +1161,16 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
           </button>
           <button
             type="button"
+            data-testid="notebook-highlighter"
+            className={tool === 'highlight' ? 'is-active' : ''}
+            onClick={() => setTool('highlight')}
+            title="荧光笔"
+            aria-pressed={tool === 'highlight'}
+          >
+            <Highlighter size={16} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
             className={tool === 'eraser' ? 'is-active' : ''}
             onClick={() => setTool('eraser')}
             title="橡皮"
@@ -1169,7 +1180,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
           </button>
         </div>
 
-        {tool === 'pen' ? (
+        {tool !== 'eraser' ? (
           <>
             <div className="notebook-tool-group">
               {INK_COLORS.map((value) => (
@@ -1227,14 +1238,14 @@ interface InkPageProps {
   inks: NotebookInk[]
   visibleLayerIds: Set<string>
   activeLayer: Layer | null
-  tool: 'pen' | 'eraser'
+  tool: 'pen' | 'eraser' | 'highlight'
   color: string
   width: number
   eraserSize: number
   onStroke: (
     page: number,
     bbox: NormalizedBBox,
-    style: { color: string; width: number; points: Array<[number, number]> },
+    style: { color: string; width: number; points: Array<[number, number]>; highlight?: boolean },
   ) => Promise<void>
   onErase: (ids: string[]) => Promise<void>
 }
@@ -1285,7 +1296,7 @@ function InkPage({
     const local = toLocal(event)
     if (!local) return
     event.currentTarget.setPointerCapture(event.pointerId)
-    if (tool === 'pen') {
+    if (tool !== 'eraser') {
       strokeRef.current = [[local.x, local.y]]
       setDraft(strokeRef.current)
       return
@@ -1352,7 +1363,7 @@ function InkPage({
     await onStroke(
       page,
       { x, y, width: Math.max(0.0005, w), height: Math.max(0.0005, h) },
-      { color, width, points: normalized },
+      { color, width, points: normalized, ...(tool === 'highlight' ? { highlight: true } : {}) },
     )
   }
 
@@ -1378,9 +1389,11 @@ function InkPage({
             d={pathOf(ink.style.points ?? [])}
             fill="none"
             stroke={ink.style.color ?? '#2f3330'}
-            strokeWidth={Math.max(1.5, (ink.style.width ?? 0.0035) * PAGE_W)}
+            strokeWidth={Math.max(1.5, (ink.style.width ?? 0.0035) * PAGE_W * (ink.style.highlight ? 2.6 : 1))}
             strokeLinecap="round"
             strokeLinejoin="round"
+            opacity={ink.style.highlight ? 0.32 : 1}
+            style={ink.style.highlight ? { mixBlendMode: 'multiply' } : undefined}
             className={hoverIds.has(ink.id) ? 'is-hover' : ''}
           />
         ))}
@@ -1389,10 +1402,11 @@ function InkPage({
             d={pathOf(draft)}
             fill="none"
             stroke={color}
-            strokeWidth={Math.max(1.5, width * PAGE_W)}
+            strokeWidth={Math.max(1.5, width * PAGE_W * (tool === 'highlight' ? 2.6 : 1))}
             strokeLinecap="round"
             strokeLinejoin="round"
-            opacity={0.85}
+            opacity={tool === 'highlight' ? 0.32 : 0.85}
+            style={tool === 'highlight' ? { mixBlendMode: 'multiply' } : undefined}
           />
         )}
         {tool === 'eraser' && cursor && (

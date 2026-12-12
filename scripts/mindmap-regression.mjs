@@ -4691,6 +4691,56 @@ if (process.env.STEP === 'search') {
 }
 
 // STEP=notebook：手写本创建、无限页、多图层、隐藏、橡皮、纸样切换、删除。
+// STEP=notebook-highlight：荧光笔画线与撤销。
+if (process.env.STEP === 'notebook-highlight') {
+  await page.locator('.app-segment', { hasText: '笔记本' }).click()
+  await page.waitForSelector('.notebook-shelf', { timeout: 10000 })
+  await page.locator('.notebook-primary').click()
+  await page.locator('[data-testid="notebook-title"]').fill('荧光笔回归')
+  await page.locator('[data-testid="notebook-create"]').click()
+  await page.waitForSelector('.notebook-page', { timeout: 10000 })
+  await page.waitForTimeout(400)
+  await page.locator('[data-testid="notebook-highlighter"]').click()
+  const box = await page.locator('.notebook-page').first().boundingBox()
+  if (!box) problems.push('没有笔记本页面')
+  else {
+    const x = box.x + box.width * 0.25
+    const y = box.y + box.height * 0.22
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    for (let step = 1; step <= 10; step += 1) {
+      await page.mouse.move(x + step * 18, y + step * 2, { steps: 1 })
+    }
+    await page.mouse.up()
+    await page.waitForTimeout(500)
+  }
+  const read = () => page.evaluate(() => {
+    const ink = window.__notebookInkState?.[0]
+    const path = document.querySelector('.notebook-page svg path')
+    return {
+      highlight: ink?.style?.highlight === true,
+      width: ink?.style?.width ?? 0,
+      opacity: path?.getAttribute('opacity') ?? '',
+      count: window.__notebookInkState?.length ?? 0,
+    }
+  })
+  let current = await read()
+  if (!current.highlight) problems.push('荧光笔没有写 highlight 样式')
+  if (current.opacity !== '0.32') problems.push(`荧光笔透明度不对：${current.opacity}`)
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(600)
+  current = await read()
+  if (current.count !== 0) problems.push(`撤销荧光笔后仍有笔迹：${current.count}`)
+  await page.keyboard.press('Meta+Shift+z')
+  await page.waitForTimeout(600)
+  current = await read()
+  if (current.count !== 1 || !current.highlight) problems.push(`重做荧光笔失败：${JSON.stringify(current)}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'notebook-highlight', current }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=notebook-layers：图层拖拽排序与撤销。
 if (process.env.STEP === 'notebook-layers') {
   await page.locator('.app-segment', { hasText: '笔记本' }).click()

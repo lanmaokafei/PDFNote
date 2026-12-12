@@ -104,6 +104,8 @@ export interface InkStyle {
   color?: string
   width?: number
   points: Array<[number, number]>
+  /** 荧光笔：宽而半透明的标记层，不参与普通笔迹的实心描边。 */
+  highlight?: boolean
 }
 
 export interface PageInk {

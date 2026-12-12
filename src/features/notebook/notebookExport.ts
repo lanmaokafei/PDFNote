@@ -8,6 +8,7 @@ export interface ExportableInk {
   points: Array<[number, number]>
   color: string
   width: number
+  highlight?: boolean
 }
 
 /** 只保留落在本页、且图层可见的笔迹，并转成绘制用的最小结构。 */
@@ -23,6 +24,7 @@ export function collectPageInks(
       points: ink.style.points ?? [],
       color: ink.style.color ?? '#2f3330',
       width: ink.style.width ?? 0.0035,
+      highlight: ink.style.highlight,
     }))
     .filter((ink) => ink.points.length > 1)
 }
@@ -75,9 +77,17 @@ function drawStrokes(ctx: CanvasRenderingContext2D, inks: readonly ExportableInk
       if (index === 0) ctx.moveTo(x, y)
       else ctx.lineTo(x, y)
     })
+    ctx.save()
+    if (ink.highlight) {
+      ctx.globalAlpha = 0.32
+      ctx.globalCompositeOperation = 'multiply'
+      ctx.lineWidth = Math.max(2, ink.width * PAGE_W * 2.6)
+    } else {
+      ctx.lineWidth = Math.max(1.5, ink.width * PAGE_W)
+    }
     ctx.strokeStyle = ink.color
-    ctx.lineWidth = Math.max(1.5, ink.width * PAGE_W)
     ctx.stroke()
+    ctx.restore()
   }
 }
 

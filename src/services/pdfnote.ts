@@ -674,6 +674,11 @@ export async function deleteLayer(id: string): Promise<void> {
   return invoke('delete_layer', { id })
 }
 
+export async function moveNotebookInks(notebookId: string, ids: string[], dx: number, dy: number): Promise<void> {
+  desktopOnly()
+  return invoke('move_notebook_inks', { notebookId, ids, dx, dy })
+}
+
 export async function listNotebookInks(notebookId: string): Promise<NotebookInk[]> {
   if (!isTauriRuntime()) return []
   return invoke('list_notebook_inks', { notebookId })

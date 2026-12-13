@@ -9,6 +9,7 @@ import {
   Layers,
   Lock,
   LockOpen,
+  MousePointer2,
   NotebookPen,
   PenLine,
   Plus,
@@ -35,6 +36,7 @@ import {
   listLayers,
   listNotebookInks,
   listNotebooks,
+  moveNotebookInks,
   reorderLayers,
   insertNotebookPage,
   deleteNotebookPage,
@@ -360,7 +362,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
   const [undoBusy, setUndoBusy] = useState(false)
   const noticeTimer = useRef<number | null>(null)
   const [activeLayerId, setActiveLayerId] = useState('')
-  const [tool, setTool] = useState<'pen' | 'eraser' | 'highlight'>('pen')
+  const [tool, setTool] = useState<'pen' | 'eraser' | 'highlight' | 'select'>('pen')
   const [color, setColor] = useState(INK_COLORS[0])
   const [width, setWidth] = useState(() => readSizePreference('pen'))
   const [eraserSize, setEraserSize] = useState(() => readSizePreference('eraser'))
@@ -627,6 +629,27 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       setError(`墨迹保存失败：${errorMessage(reason)}`)
     }
   }, [activeLayerId, notebook.id])
+
+  const moveInks = useCallback(async (ids: string[], dx: number, dy: number) => {
+    if (!ids.length || (!dx && !dy)) return
+    try {
+      await moveNotebookInks(notebook.id, ids, dx, dy)
+      setInks(await listNotebookInks(notebook.id))
+      pushUndo({
+        label: '移动笔迹',
+        undo: async () => {
+          await moveNotebookInks(notebook.id, ids, -dx, -dy)
+          setInks(await listNotebookInks(notebook.id))
+        },
+        redo: async () => {
+          await moveNotebookInks(notebook.id, ids, dx, dy)
+          setInks(await listNotebookInks(notebook.id))
+        },
+      })
+    } catch (reason) {
+      setError(`移动笔迹失败：${errorMessage(reason)}`)
+    }
+  }, [notebook.id])
 
   const eraseStrokes = useCallback(async (ids: string[]) => {
     if (!ids.length) return
@@ -991,6 +1014,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
                 eraserSize={eraserSize}
                 onStroke={saveStroke}
                 onErase={eraseStrokes}
+                onMove={moveInks}
               />
             )
           })}
@@ -1152,6 +1176,16 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
         <div className="notebook-tool-group">
           <button
             type="button"
+            data-testid="notebook-select"
+            className={tool === 'select' ? 'is-active' : ''}
+            onClick={() => setTool('select')}
+            title="套索：框选笔迹后拖动整组移动"
+            aria-pressed={tool === 'select'}
+          >
+            <MousePointer2 size={16} strokeWidth={1.8} />
+          </button>
+          <button
+            type="button"
             className={tool === 'pen' ? 'is-active' : ''}
             onClick={() => setTool('pen')}
             title="画笔"
@@ -1180,7 +1214,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
           </button>
         </div>
 
-        {tool !== 'eraser' ? (
+        {tool === 'pen' || tool === 'highlight' ? (
           <>
             <div className="notebook-tool-group">
               {INK_COLORS.map((value) => (
@@ -1197,9 +1231,9 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
             </div>
             <SizeControl kind="pen" label="笔宽" value={width} onChange={changeWidth} />
           </>
-        ) : (
+        ) : tool === 'eraser' ? (
           <SizeControl kind="eraser" label="橡皮半径" value={eraserSize} onChange={changeEraserSize} />
-        )}
+        ) : null}
 
         <div className="notebook-page-controls" role="group" aria-label="页面">
           <button type="button" onClick={() => scrollToPage(Math.max(1, currentPage - 1))} disabled={currentPage <= 1} title="上一页">‹</button>
@@ -1238,7 +1272,7 @@ interface InkPageProps {
   inks: NotebookInk[]
   visibleLayerIds: Set<string>
   activeLayer: Layer | null
-  tool: 'pen' | 'eraser' | 'highlight'
+  tool: 'pen' | 'eraser' | 'highlight' | 'select'
   color: string
   width: number
   eraserSize: number
@@ -1248,6 +1282,7 @@ interface InkPageProps {
     style: { color: string; width: number; points: Array<[number, number]>; highlight?: boolean },
   ) => Promise<void>
   onErase: (ids: string[]) => Promise<void>
+  onMove: (ids: string[], dx: number, dy: number) => Promise<void>
 }
 
 function InkPage({
@@ -1262,6 +1297,7 @@ function InkPage({
   eraserSize,
   onStroke,
   onErase,
+  onMove,
 }: InkPageProps) {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const [draft, setDraft] = useState<Array<[number, number]>>([])
@@ -1271,6 +1307,30 @@ function InkPage({
   const erasingRef = useRef(false)
   const strokeRef = useRef<Array<[number, number]>>([])
   const erasedRef = useRef<Set<string>>(new Set())
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
+  const [lasso, setLasso] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+  const lassoRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+  const moveRef = useRef<{
+    ids: string[]
+    startX: number
+    startY: number
+    minX: number
+    minY: number
+    maxX: number
+    maxY: number
+    dx: number
+    dy: number
+  } | null>(null)
+  const [movePreview, setMovePreview] = useState<{ ids: ReadonlySet<string>; dx: number; dy: number } | null>(null)
+
+  useEffect(() => {
+    if (tool !== 'select') {
+      setSelectedIds(new Set())
+      setLasso(null)
+      setMovePreview(null)
+      moveRef.current = null
+    }
+  }, [tool])
 
   const canDraw = Boolean(activeLayer && activeLayer.visible && !activeLayer.locked)
   const shown = inks.filter((ink) => visibleLayerIds.has(ink.layer_id) && !erased.has(ink.id))
@@ -1292,9 +1352,39 @@ function InkPage({
   }
 
   function handlePointerDown(event: React.PointerEvent<SVGSVGElement>) {
-    if (!canDraw) return
     const local = toLocal(event)
     if (!local) return
+    if (tool === 'select') {
+      event.currentTarget.setPointerCapture(event.pointerId)
+      const hit = findInkHits({ x: local.x, y: local.y }, candidates, 8 * local.scale)[0]
+      if (hit) {
+        const next = selectedIds.has(hit.id) ? selectedIds : new Set([hit.id])
+        setSelectedIds(next)
+        const chosen = shown.filter((ink) => next.has(ink.id))
+        const minX = Math.min(...chosen.map((ink) => ink.bbox.x))
+        const minY = Math.min(...chosen.map((ink) => ink.bbox.y))
+        const maxX = Math.max(...chosen.map((ink) => ink.bbox.x + ink.bbox.width))
+        const maxY = Math.max(...chosen.map((ink) => ink.bbox.y + ink.bbox.height))
+        moveRef.current = {
+          ids: chosen.map((ink) => ink.id),
+          startX: local.x,
+          startY: local.y,
+          minX,
+          minY,
+          maxX,
+          maxY,
+          dx: 0,
+          dy: 0,
+        }
+      } else {
+        setSelectedIds(new Set())
+        const next = { x1: local.x, y1: local.y, x2: local.x, y2: local.y }
+        lassoRef.current = next
+        setLasso(next)
+      }
+      return
+    }
+    if (!canDraw) return
     event.currentTarget.setPointerCapture(event.pointerId)
     if (tool !== 'eraser') {
       strokeRef.current = [[local.x, local.y]]
@@ -1307,9 +1397,26 @@ function InkPage({
   }
 
   function handlePointerMove(event: React.PointerEvent<SVGSVGElement>) {
-    if (!canDraw) return
     const local = toLocal(event)
     if (!local) return
+    if (tool === 'select') {
+      const move = moveRef.current
+      if (move) {
+        const rawX = (local.x - move.startX) / PAGE_W
+        const rawY = (local.y - move.startY) / PAGE_H
+        const dx = Math.max(-move.minX, Math.min(1 - move.maxX, rawX))
+        const dy = Math.max(-move.minY, Math.min(1 - move.maxY, rawY))
+        move.dx = dx
+        move.dy = dy
+        setMovePreview({ ids: new Set(move.ids), dx, dy })
+      } else if (lassoRef.current) {
+        const next = { ...lassoRef.current, x2: local.x, y2: local.y }
+        lassoRef.current = next
+        setLasso(next)
+      }
+      return
+    }
+    if (!canDraw) return
     if (tool === 'eraser') {
       setCursor({ x: local.x, y: local.y, scale: local.scale })
       const hits = findInkHits(
@@ -1340,6 +1447,32 @@ function InkPage({
   }
 
   async function handlePointerUp() {
+    if (tool === 'select') {
+      const move = moveRef.current
+      const box = lassoRef.current
+      moveRef.current = null
+      lassoRef.current = null
+      setLasso(null)
+      setMovePreview(null)
+      if (move) {
+        if (Math.abs(move.dx) > 0.0001 || Math.abs(move.dy) > 0.0001) {
+          await onMove(move.ids, move.dx, move.dy)
+        }
+      } else if (box) {
+        // 套索坐标是页面单位（0–1000/0–1414），墨迹 bbox 是归一化坐标。
+        const left = Math.min(box.x1, box.x2) / PAGE_W
+        const right = Math.max(box.x1, box.x2) / PAGE_W
+        const top = Math.min(box.y1, box.y2) / PAGE_H
+        const bottom = Math.max(box.y1, box.y2) / PAGE_H
+        setSelectedIds(new Set(
+          shown
+            .filter((ink) => ink.bbox.x < right && ink.bbox.x + ink.bbox.width > left
+              && ink.bbox.y < bottom && ink.bbox.y + ink.bbox.height > top)
+            .map((ink) => ink.id),
+        ))
+      }
+      return
+    }
     if (erasingRef.current) {
       erasingRef.current = false
       const ids = [...erasedRef.current]
@@ -1375,7 +1508,7 @@ function InkPage({
     <section className={`notebook-page is-${paper}`} data-page={page}>
       <svg
         ref={svgRef}
-        className={`notebook-ink-surface${tool === 'eraser' ? ' is-erasing' : ''}`}
+        className={`notebook-ink-surface${tool === 'eraser' ? ' is-erasing' : ''}${tool === 'select' ? ' is-selecting' : ''}`}
         viewBox={`0 0 ${PAGE_W} ${PAGE_H}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1383,20 +1516,37 @@ function InkPage({
         onPointerCancel={() => void handlePointerUp()}
         onPointerLeave={() => { setCursor(null); setHoverIds(new Set()) }}
       >
-        {shown.map((ink) => (
-          <path
-            key={ink.id}
-            d={pathOf(ink.style.points ?? [])}
-            fill="none"
-            stroke={ink.style.color ?? '#2f3330'}
-            strokeWidth={Math.max(1.5, (ink.style.width ?? 0.0035) * PAGE_W * (ink.style.highlight ? 2.6 : 1))}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity={ink.style.highlight ? 0.32 : 1}
-            style={ink.style.highlight ? { mixBlendMode: 'multiply' } : undefined}
-            className={hoverIds.has(ink.id) ? 'is-hover' : ''}
+        {shown.map((ink) => {
+          const moving = movePreview?.ids.has(ink.id) ? movePreview : null
+          return (
+            <path
+              key={ink.id}
+              d={pathOf(ink.style.points ?? [])}
+              fill="none"
+              stroke={ink.style.color ?? '#2f3330'}
+              strokeWidth={Math.max(1.5, (ink.style.width ?? 0.0035) * PAGE_W * (ink.style.highlight ? 2.6 : 1))}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={ink.style.highlight ? 0.32 : 1}
+              style={ink.style.highlight ? { mixBlendMode: 'multiply' } : undefined}
+              className={[
+                hoverIds.has(ink.id) ? 'is-hover' : '',
+                selectedIds.has(ink.id) ? 'is-selected' : '',
+                moving ? 'is-moving' : '',
+              ].filter(Boolean).join(' ')}
+              transform={moving ? `translate(${moving.dx * PAGE_W} ${moving.dy * PAGE_H})` : undefined}
+            />
+          )
+        })}
+        {lasso && (
+          <rect
+            className="notebook-lasso"
+            x={Math.min(lasso.x1, lasso.x2)}
+            y={Math.min(lasso.y1, lasso.y2)}
+            width={Math.abs(lasso.x2 - lasso.x1)}
+            height={Math.abs(lasso.y2 - lasso.y1)}
           />
-        ))}
+        )}
         {draft.length > 1 && (
           <path
             d={pathOf(draft)}

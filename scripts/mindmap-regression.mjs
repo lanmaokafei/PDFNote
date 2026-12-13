@@ -415,6 +415,18 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       notebook.page_count -= 1
       return { ...notebook }
     },
+    move_notebook_inks: (args) => {
+      const dx = args?.dx ?? 0
+      const dy = args?.dy ?? 0
+      const ids = new Set(args?.ids ?? [])
+      for (const ink of notebookInkState) {
+        if (!ids.has(ink.id) || ink.notebook_id !== args?.notebookId) continue
+        ink.bbox.x += dx
+        ink.bbox.y += dy
+        ink.style.points = (ink.style.points ?? []).map(([x, y]) => [x + dx, y + dy])
+      }
+      return null
+    },
     move_notebook_page: (args) => {
       const notebook = notebookState.find((item) => item.id === args?.notebookId)
       if (!notebook) throw new Error('notebook not found')
@@ -3743,6 +3755,38 @@ if (process.env.STEP === 'global-search-ext') {
   process.exit(problems.length ? 1 : 0)
 }
 
+// STEP=mindmap-arrange-collapsed：折叠后的章节卡整理仍按可见节点对齐。
+if (process.env.STEP === 'mindmap-arrange-collapsed') {
+  await page.locator('.app-segment').filter({ hasText: '脑图' }).first().click()
+  await page.waitForFunction(() => document.querySelectorAll('.mindmap-node').length > 0, null, { timeout: 120000 })
+  await page.waitForTimeout(800)
+  await page.evaluate(() => {
+    const cards = window.__cardState
+    const first = cards.find((card) => card.id === 'c1')
+    const second = cards.find((card) => card.id === 'c2')
+    const third = cards.find((card) => card.id === 'c3')
+    if (first) first.title = '章节一'
+    if (second) { second.parent_id = 'c1'; second.sort_order = 0 }
+    if (third) { third.parent_id = 'c1'; third.sort_order = 1 }
+    if (first) first.collapsed = true
+    window.dispatchEvent(new CustomEvent('pdfnote:mindmap-changed'))
+  })
+  await page.waitForTimeout(900)
+  const visible = await page.locator('.mindmap-node').count()
+  if (visible !== 1) problems.push(`折叠后应只剩 1 个可见节点，实际 ${visible}`)
+  await page.locator('button', { hasText: '整理' }).last().click()
+  await page.waitForTimeout(1000)
+  const rows = await page.evaluate(() => Object.fromEntries(
+    (window.__layoutState ?? []).map((row) => [row.card_id, { x: row.x, y: row.y }]),
+  ))
+  if (!rows.c1) problems.push('章节卡没有写回坐标')
+  else if (Math.abs(rows.c1.y - 80) > 1) problems.push(`折叠章节卡没有落在首行：${rows.c1.y}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'mindmap-arrange-collapsed', visible, rows }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=mindmap-hint：脑图主动回忆里的 AI 提示。
 if (process.env.STEP === 'mindmap-hint') {
   await page.locator('.app-segment').filter({ hasText: '脑图' }).first().click()
@@ -4691,6 +4735,58 @@ if (process.env.STEP === 'search') {
 }
 
 // STEP=notebook：手写本创建、无限页、多图层、隐藏、橡皮、纸样切换、删除。
+// STEP=notebook-lasso：套索框选与整组移动。
+if (process.env.STEP === 'notebook-lasso') {
+  await page.locator('.app-segment', { hasText: '笔记本' }).click()
+  await page.waitForSelector('.notebook-shelf', { timeout: 10000 })
+  await page.locator('.notebook-primary').click()
+  await page.locator('[data-testid="notebook-title"]').fill('套索回归')
+  await page.locator('[data-testid="notebook-create"]').click()
+  await page.waitForSelector('.notebook-page', { timeout: 10000 })
+  await page.waitForTimeout(400)
+  const box = await page.locator('.notebook-page').first().boundingBox()
+  if (!box) problems.push('没有笔记本页面')
+  else {
+    const x = box.x + box.width * 0.3
+    const y = box.y + box.height * 0.25
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    for (let step = 1; step <= 8; step += 1) await page.mouse.move(x + step * 12, y, { steps: 1 })
+    await page.mouse.up()
+    await page.waitForTimeout(400)
+  }
+  await page.locator('[data-testid="notebook-select"]').click()
+  const startX = box.x + box.width * 0.15
+  const startY = box.y + box.height * 0.18
+  await page.mouse.move(startX, startY)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.62, box.y + box.height * 0.32, { steps: 6 })
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  const selected = await page.locator('.notebook-ink-surface path.is-selected').count()
+  if (selected !== 1) problems.push(`套索应选中 1 笔，实际 ${selected}`)
+  const before = await page.evaluate(() => window.__notebookInkState[0]?.bbox?.x ?? -1)
+
+  const moveX = box.x + box.width * 0.3
+  const moveY = box.y + box.height * 0.25
+  await page.mouse.move(moveX, moveY)
+  await page.mouse.down()
+  await page.mouse.move(moveX + box.width * 0.12, moveY + box.height * 0.04, { steps: 6 })
+  await page.mouse.up()
+  await page.waitForTimeout(700)
+  const moved = await page.evaluate(() => window.__notebookInkState[0]?.bbox?.x ?? -1)
+  if (moved <= before + 0.05) problems.push(`整组移动没有写回：${before} → ${moved}`)
+
+  await page.keyboard.press('Meta+z')
+  await page.waitForTimeout(700)
+  const undone = await page.evaluate(() => window.__notebookInkState[0]?.bbox?.x ?? -1)
+  if (Math.abs(undone - before) > 0.001) problems.push(`撤销移动没有恢复：${undone} vs ${before}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'notebook-lasso', selected, before, moved, undone }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=notebook-highlight：荧光笔画线与撤销。
 if (process.env.STEP === 'notebook-highlight') {
   await page.locator('.app-segment', { hasText: '笔记本' }).click()

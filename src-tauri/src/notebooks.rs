@@ -520,6 +520,75 @@ pub fn delete_layer(state: &AppState, id: String) -> Result<(), String> {
     transaction.commit().map_err(|error| error.to_string())
 }
 
+/// 整组平移笔迹：points 与 bbox 同时移动，超出页面 0–1 的移动直接拒绝。
+pub fn move_notebook_inks(
+    state: &AppState,
+    notebook_id: String,
+    ids: Vec<String>,
+    dx: f64,
+    dy: f64,
+) -> Result<(), String> {
+    if ids.is_empty() || ids.len() > 200 {
+        return Err("一次只能移动 1–200 笔墨迹".into());
+    }
+    if !dx.is_finite() || !dy.is_finite() {
+        return Err("移动距离非法".into());
+    }
+    let mut database = state.db()?;
+    let transaction = database.transaction().map_err(|error| error.to_string())?;
+    for id in &ids {
+        let row: Option<(String, f64, f64, f64, f64)> = transaction
+            .query_row(
+                "SELECT style_json, bbox_x, bbox_y, bbox_width, bbox_height
+                 FROM notebook_inks WHERE id = ?1 AND notebook_id = ?2",
+                params![id, notebook_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let (raw_style, x, y, width, height) =
+            row.ok_or_else(|| "笔迹不存在或属于其它本子".to_string())?;
+        let mut style: serde_json::Value =
+            serde_json::from_str(&raw_style).map_err(|error| error.to_string())?;
+        let points = style
+            .get_mut("points")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or("笔迹缺少 points")?;
+        for point in points.iter_mut() {
+            let pair = point.as_array_mut().ok_or("笔迹点格式非法")?;
+            if pair.len() != 2 {
+                return Err("笔迹点格式非法".into());
+            }
+            let px = pair[0].as_f64().ok_or("笔迹点格式非法")? + dx;
+            let py = pair[1].as_f64().ok_or("笔迹点格式非法")? + dy;
+            if !(0.0..=1.0).contains(&px) || !(0.0..=1.0).contains(&py) {
+                return Err("笔迹不能移出页面".into());
+            }
+            pair[0] = serde_json::json!(px);
+            pair[1] = serde_json::json!(py);
+        }
+        if x + dx < 0.0 || y + dy < 0.0 || x + dx + width > 1.0001 || y + dy + height > 1.0001 {
+            return Err("笔迹不能移出页面".into());
+        }
+        transaction
+            .execute(
+                "UPDATE notebook_inks
+                 SET style_json = ?1, bbox_x = ?2, bbox_y = ?3, updated_at = ?4
+                 WHERE id = ?5",
+                params![
+                    serde_json::to_string(&style).map_err(|error| error.to_string())?,
+                    x + dx,
+                    y + dy,
+                    now(),
+                    id
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 pub fn list_notebook_inks(state: &AppState, notebook_id: String) -> Result<Vec<NotebookInk>, String> {
     let database = state.db()?;
     let exists: bool = database
@@ -774,6 +843,33 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("too long"));
+    }
+
+    #[test]
+    fn move_notebook_inks_shifts_bbox_and_points() {
+        let (_directory, state) = test_state();
+        let created = notebook(&state);
+        let layer = list_layers(&state, "notebook".into(), created.id.clone()).unwrap()[0].clone();
+        let ink = create_notebook_ink(
+            &state,
+            CreateNotebookInkInput {
+                notebook_id: created.id.clone(),
+                page: 1,
+                layer_id: layer.id,
+                bbox: bbox(),
+                style: json!({ "points": [[0.1, 0.2], [0.2, 0.25]] }),
+                id: None,
+            },
+        )
+        .unwrap();
+        move_notebook_inks(&state, created.id.clone(), vec![ink.id.clone()], 0.1, 0.05).unwrap();
+        let moved = list_notebook_inks(&state, created.id.clone()).unwrap().remove(0);
+        assert!((moved.bbox.x - 0.2).abs() < 1e-9);
+        assert!((moved.bbox.y - 0.15).abs() < 1e-9);
+        let points = moved.style["points"].as_array().unwrap();
+        assert!((points[0][0].as_f64().unwrap() - 0.2).abs() < 1e-9);
+        let error = move_notebook_inks(&state, created.id, vec![ink.id], 5.0, 0.0).unwrap_err();
+        assert!(error.contains("移出页面"));
     }
 
     #[test]

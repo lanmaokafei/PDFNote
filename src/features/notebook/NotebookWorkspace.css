@@ -882,3 +882,19 @@
   background: #c46b5c;
   color: #fff;
 }
+
+
+.notebook-ink-surface.is-selecting { cursor: default; }
+
+.notebook-ink-surface path.is-selected {
+  filter: drop-shadow(0 0 3px #4f83ae) drop-shadow(0 0 1px #2e668f);
+}
+
+.notebook-lasso {
+  fill: rgba(79, 131, 174, .12);
+  stroke: #4f83ae;
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}

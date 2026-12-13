@@ -1230,14 +1230,43 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
 
   const autoArrange = useCallback(() => {
     if (!cards.length || layoutScope !== canvasId) return
-    const arranged = buildTreeLayout(cards)
+    // 只排当前可见节点：折叠节点的隐藏子树不能参与父节点的纵向居中，
+    // 否则「全部折叠后整理」时章节卡会被各自的隐藏子树拉到不同高度。
+    const visibleCards = getOrderedMindmapCards(cards, collapsedIds, 'order')
+    const arranged = buildTreeLayout(visibleCards)
+    const visible = new Set(visibleCards.map((card) => card.id))
+    const byId = new Map(cards.map((card) => [card.id, card]))
+    const next = { ...positions }
+    // 隐藏子树跟随最近的可见祖先平移，展开时仍贴着原来的父节点。
+    const anchorOf = (cardId: string): string | null => {
+      let parent = byId.get(cardId)?.parent_id ?? null
+      while (parent) {
+        if (visible.has(parent)) return parent
+        parent = byId.get(parent)?.parent_id ?? null
+      }
+      return null
+    }
+    for (const card of visibleCards) next[card.id] = arranged[card.id]
+    for (const card of cards) {
+      if (visible.has(card.id)) continue
+      const anchor = anchorOf(card.id)
+      const before = anchor ? positions[anchor] : undefined
+      const after = anchor ? arranged[anchor] : undefined
+      const current = positions[card.id]
+      if (before && after && current) {
+        next[card.id] = {
+          x: current.x + (after.x - before.x),
+          y: current.y + (after.y - before.y),
+        }
+      }
+    }
     void runTask(async () => {
       await saveMindmapLayout(cards.map((card) => ({
         card_id: card.id,
         canvas_id: canvasId,
-        ...arranged[card.id],
+        ...(next[card.id] ?? arranged[card.id] ?? positions[card.id] ?? { x: 80, y: 80 }),
       })))
-      setPositions((current) => ({ ...current, ...arranged }))
+      setPositions((current) => ({ ...current, ...next }))
       if (arrangeTimerRef.current !== null) window.clearTimeout(arrangeTimerRef.current)
       arrangeTimerRef.current = window.setTimeout(() => {
         arrangeTimerRef.current = null
@@ -1245,7 +1274,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
       }, 120)
       setNotice(`已整理并保存 ${cards.length} 个节点，视图已对齐。`)
     })
-  }, [canvasId, cards, fitReadable, layoutScope, runTask])
+  }, [canvasId, cards, collapsedIds, fitReadable, layoutScope, positions, runTask])
 
   const saveSelected = useCallback(() => {
     const selected = nodes.filter((node) => selectedIds.has(node.id))

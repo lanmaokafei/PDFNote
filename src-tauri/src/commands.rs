@@ -1524,6 +1524,17 @@ pub fn delete_layer(state: State<'_, AppState>, id: String) -> Result<(), String
 }
 
 #[tauri::command]
+pub fn move_notebook_inks(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    ids: Vec<String>,
+    dx: f64,
+    dy: f64,
+) -> Result<(), String> {
+    notebooks::move_notebook_inks(&state, notebook_id, ids, dx, dy)
+}
+
+#[tauri::command]
 pub fn list_notebook_inks(
     state: State<'_, AppState>,
     notebook_id: String,

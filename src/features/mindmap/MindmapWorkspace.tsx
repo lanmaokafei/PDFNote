@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import {
   Background,
   BackgroundVariant,
@@ -185,7 +186,7 @@ const EDGE_TYPES = { ink: InkEdge }
 const CUSTOM_EDGE_LIMIT = 400
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 function titleOf(card: Card | undefined): string {

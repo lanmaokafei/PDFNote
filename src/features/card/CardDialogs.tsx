@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import type { Card, CardLink } from '../../domain/card'
 import {
   askCard,
@@ -24,7 +25,7 @@ import {
 import './CardDialogs.css'
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 function cardTitle(card: Card): string {

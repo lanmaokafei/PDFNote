@@ -898,3 +898,37 @@
   vector-effect: non-scaling-stroke;
   pointer-events: none;
 }
+
+.notebook-selection-bar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border: 1px solid #cfd9e2;
+  border-radius: 8px;
+  background: #f7fafc;
+  box-shadow: 0 6px 18px #2f44361f;
+  color: #3c5d75;
+  font-size: 10.5px;
+  white-space: nowrap;
+  z-index: 4;
+}
+
+.notebook-selection-bar select,
+.notebook-selection-bar button {
+  height: 24px;
+  border: 1px solid #cfd9e2;
+  border-radius: 5px;
+  background: #fff;
+  color: #3c5d75;
+  font: inherit;
+  cursor: pointer;
+}
+
+.notebook-selection-bar select {
+  max-width: 140px;
+}

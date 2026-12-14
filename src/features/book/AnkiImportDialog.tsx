@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { FileText, Loader2, X } from 'lucide-react'
 import {
@@ -18,7 +19,7 @@ interface AnkiImportDialogProps {
 }
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 /** 解析 AnkiDroid 导出 txt → 勾选牌组 → 批量写入当前画布。 */

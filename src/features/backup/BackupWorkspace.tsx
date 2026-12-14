@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import type { BackupResult } from '../../domain/card'
 import { autoBackup, exportBackup, importBackup } from '../../services/pdfnote'
@@ -18,7 +19,7 @@ interface CompletedOperation {
 const BACKUP_FILTERS = [{ name: 'PDFNote 备份', extensions: ['zip'] }]
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 function backupFileName(): string {

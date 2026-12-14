@@ -1,4 +1,5 @@
 import { getPageOcr } from '../../services/pdfnote'
+import { readIndexPageLimit } from '../settings/limits'
 import type { PDFDocumentProxy } from './pdfjs'
 import { linesFromOcr, linesFromTextContent, type SearchLine, type SearchProgress } from './pageSearch'
 
@@ -60,7 +61,7 @@ export async function indexDocument(
     onProgress?: (progress: SearchProgress) => void
   } = {},
 ): Promise<Map<number, SearchLine[]>> {
-  const total = Math.min(pdf.numPages, options.maxPages ?? 1200)
+  const total = Math.min(pdf.numPages, options.maxPages ?? readIndexPageLimit())
   const index = new Map<number, SearchLine[]>()
   for (let page = 1; page <= total; page += 1) {
     if (options.signal?.cancelled) break

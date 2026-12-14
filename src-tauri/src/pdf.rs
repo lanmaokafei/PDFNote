@@ -10,6 +10,15 @@
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PdfTextWord {
+    pub text: String,
+    /// 归一化 x / 宽度（0–1），y 与高度沿用整行。
+    pub x: f64,
+    pub width: f64,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PdfTextLine {
     /// 该行文字；空白行会被跳过。
     pub text: String,
@@ -18,6 +27,9 @@ pub struct PdfTextLine {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// 可选词盒：按词逐段定位，选择更贴合笔迹；为空时退回整行。
+    #[serde(default)]
+    pub words: Vec<PdfTextWord>,
 }
 
 pub struct PdfImagePage {
@@ -115,13 +127,45 @@ fn text_content(lines: &[PdfTextLine]) -> String {
         let size = (height * 0.82).clamp(3.0, 40.0);
         // 基线在行盒底部上方一点；换算到 PDF 的左下原点。
         let baseline = (A4_HEIGHT - top - height + height * 0.12).clamp(1.0, A4_HEIGHT - 1.0);
-        let natural = estimated_width(&text, size).max(1.0);
-        let scale = (width / natural * 100.0).clamp(10.0, 100.0);
-        let codes = utf16_codes(&text);
-        content.push_str(&format!(
-            "BT /F1 {size:.2} Tf 3 Tr {scale:.2} Tz 1 0 0 1 {x:.2} {baseline:.2} Tm <{}> Tj ET\n",
-            hex_of(&codes)
-        ));
+        let words: Vec<(&String, f64, f64)> = line.words.iter().filter_map(|word| {
+            let text = normalize_line(&word.text);
+            let word_width = clamp01(word.width) * A4_WIDTH;
+            if text.is_empty() || word_width < 1.0 {
+                None
+            } else {
+                Some((&word.text, clamp01(word.x) * A4_WIDTH, word_width))
+            }
+        }).collect();
+        if words.is_empty() {
+            let natural = estimated_width(&text, size).max(1.0);
+            let scale = (width / natural * 100.0).clamp(10.0, 100.0);
+            let codes = utf16_codes(&text);
+            content.push_str(&format!(
+                "BT /F1 {size:.2} Tf 3 Tr {scale:.2} Tz 1 0 0 1 {x:.2} {baseline:.2} Tm <{}> Tj ET\n",
+                hex_of(&codes)
+            ));
+        } else {
+            // 每个词单独 Tm/Tj，但仍在一个 BT/ET 内，提取顺序保持连续。
+            content.push_str(&format!("BT /F1 {size:.2} Tf 3 Tr\n"));
+            for (raw, _, word_width) in &words {
+                let word = normalize_line(raw);
+                let word_width = *word_width;
+                if word.is_empty() {
+                    continue;
+                }
+                let natural = estimated_width(&word, size).max(1.0);
+                let scale = (word_width / natural * 100.0).clamp(10.0, 100.0);
+                let codes = utf16_codes(&word);
+                let scale = scale as f64;
+                content.push_str(&format!(
+                    "{scale:.2} Tz 1 0 0 1 {raw_x:.2} {baseline:.2} Tm <{}> Tj\n",
+                    hex_of(&codes),
+                    raw_x = raw,
+                ));
+            }
+            content.push_str("ET\n");
+        }
+        let _ = x;
     }
     content
 }
@@ -294,7 +338,7 @@ pub fn build_pdf(pages: &[PdfImagePage]) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_pdf, PdfImagePage, PdfTextLine};
+    use super::{build_pdf, PdfImagePage, PdfTextLine, PdfTextWord};
 
     /// 1×1 白色 JPEG，够通过 JPEG 头校验与结构测试。
     const TINY_JPEG: &[u8] = &[
@@ -322,6 +366,7 @@ mod tests {
             y: 0.2,
             width: 0.6,
             height: 0.04,
+            words: Vec::new(),
         }
     }
 
@@ -385,14 +430,35 @@ mod tests {
     }
 
     #[test]
+    fn writes_word_level_text_boxes() {
+        let mut line = line("能量工厂");
+        line.words = vec![
+            PdfTextWord { text: "能".into(), x: 0.10, width: 0.04 },
+            PdfTextWord { text: "量".into(), x: 0.14, width: 0.04 },
+            PdfTextWord { text: "工".into(), x: 0.18, width: 0.04 },
+            PdfTextWord { text: "厂".into(), x: 0.22, width: 0.04 },
+        ];
+        let page = PdfImagePage { width: 1, height: 1, jpeg: TINY_JPEG.to_vec(), lines: vec![line] };
+        let bytes = build_pdf(&[page]).unwrap();
+        if let Ok(path) = std::env::var("PDF_DEBUG_OUT") {
+            std::fs::write(path, &bytes).unwrap();
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text.matches("3 Tr").count(), 1, "整行只开一次文字模式");
+        assert_eq!(text.matches(" Tm ").count(), 4, "每个词单独定位");
+        assert!(text.contains("<80FD>"));
+        assert!(text.contains("<91CF>"));
+    }
+
+    #[test]
     fn skips_blank_lines_and_clamps_geometry() {
         let page = PdfImagePage {
             width: 1,
             height: 1,
             jpeg: TINY_JPEG.to_vec(),
             lines: vec![
-                PdfTextLine { text: "   \n\t ".into(), x: 0.0, y: 0.0, width: 0.1, height: 0.1 },
-                PdfTextLine { text: "有效文字".into(), x: 9.0, y: -3.0, width: 0.5, height: 0.05 },
+                PdfTextLine { text: "   \n\t ".into(), x: 0.0, y: 0.0, width: 0.1, height: 0.1, words: Vec::new() },
+                PdfTextLine { text: "有效文字".into(), x: 9.0, y: -3.0, width: 0.5, height: 0.05, words: Vec::new() },
             ],
         };
         let bytes = build_pdf(&[page]).unwrap();

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import {
   ArrowLeft,
   Eraser,
@@ -37,6 +38,7 @@ import {
   listNotebookInks,
   listNotebooks,
   moveNotebookInks,
+  moveNotebookInksLayer,
   reorderLayers,
   insertNotebookPage,
   deleteNotebookPage,
@@ -49,6 +51,7 @@ import { findInkHits, type InkHitCandidate } from '../pdf/inkErase'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { recognizePageLines, saveExportFiles, saveNotebookPdf } from '../../services/pdfnote'
 import { renderNotebookPage, renderNotebookPages, renderNotebookPdfPages } from './notebookExport'
+import { estimateWordBoxes } from './pdfWords'
 import { pushUndo, redoLast, undoLast, undoState, UNDO_CHANGED_EVENT } from '../undo/undoStack'
 import { SizeControl } from '../ink/SizeControl'
 import { readSizePreference, saveSizePreference } from '../ink/size'
@@ -80,7 +83,7 @@ function readPdfTextLayerPreference(): boolean {
   }
 }
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 function formatDate(value: string): string {
@@ -651,6 +654,42 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
     }
   }, [notebook.id])
 
+  const moveInksLayer = useCallback(async (ids: string[], layerId: string) => {
+    if (!ids.length) return
+    const target = layers.find((layer) => layer.id === layerId)
+    if (!target || target.locked) {
+      setError('目标图层不存在或已锁定')
+      return
+    }
+    const groups = new Map<string, string[]>()
+    for (const ink of inks) {
+      if (!ids.includes(ink.id)) continue
+      const group = groups.get(ink.layer_id) ?? []
+      group.push(ink.id)
+      groups.set(ink.layer_id, group)
+    }
+    try {
+      await moveNotebookInksLayer(notebook.id, ids, layerId)
+      setInks(await listNotebookInks(notebook.id))
+      pushUndo({
+        label: '移动笔迹到图层',
+        undo: async () => {
+          for (const [oldLayer, group] of groups) {
+            await moveNotebookInksLayer(notebook.id, group, oldLayer)
+          }
+          setInks(await listNotebookInks(notebook.id))
+        },
+        redo: async () => {
+          await moveNotebookInksLayer(notebook.id, ids, layerId)
+          setInks(await listNotebookInks(notebook.id))
+        },
+      })
+      flashNotice(`已把 ${ids.length} 笔移到「${target.name}」。`)
+    } catch (reason) {
+      setError(`移动笔迹到图层失败：${errorMessage(reason)}`)
+    }
+  }, [inks, layers, notebook.id])
+
   const eraseStrokes = useCallback(async (ids: string[]) => {
     if (!ids.length) return
     const unique = [...new Set(ids)]
@@ -894,6 +933,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
                   y: line.y,
                   width: line.width,
                   height: line.height,
+                  words: estimateWordBoxes(line.text, line.x, line.width),
                 }))
             } catch {
               ocrFailed += 1
@@ -1015,6 +1055,8 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
                 onStroke={saveStroke}
                 onErase={eraseStrokes}
                 onMove={moveInks}
+                onMoveLayer={moveInksLayer}
+                layers={layers}
               />
             )
           })}
@@ -1283,6 +1325,8 @@ interface InkPageProps {
   ) => Promise<void>
   onErase: (ids: string[]) => Promise<void>
   onMove: (ids: string[], dx: number, dy: number) => Promise<void>
+  onMoveLayer: (ids: string[], layerId: string) => Promise<void>
+  layers: Layer[]
 }
 
 function InkPage({
@@ -1298,6 +1342,8 @@ function InkPage({
   onStroke,
   onErase,
   onMove,
+  onMoveLayer,
+  layers,
 }: InkPageProps) {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const [draft, setDraft] = useState<Array<[number, number]>>([])
@@ -1569,6 +1615,30 @@ function InkPage({
         )}
       </svg>
       <span className="notebook-page-no">{page}</span>
+      {selectedIds.size > 0 && (
+        <div className="notebook-selection-bar" data-testid="notebook-selection-bar" onPointerDown={(event) => event.stopPropagation()}>
+          <span>已选 {selectedIds.size} 笔</span>
+          <select
+            value=""
+            aria-label="移到图层"
+            data-testid="notebook-move-layer"
+            onChange={(event) => {
+              const layerId = event.target.value
+              if (!layerId) return
+              event.currentTarget.value = ''
+              const ids = [...selectedIds]
+              setSelectedIds(new Set())
+              void onMoveLayer(ids, layerId)
+            }}
+          >
+            <option value="">移到图层…</option>
+            {layers.filter((layer) => !layer.locked).map((layer) => (
+              <option key={layer.id} value={layer.id}>{layer.name}</option>
+            ))}
+          </select>
+          <button type="button" onClick={() => setSelectedIds(new Set())}>取消</button>
+        </div>
+      )}
     </section>
   )
 }

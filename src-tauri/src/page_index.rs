@@ -335,9 +335,13 @@ mod tests {
             assert_eq!(page.page, Some(7));
             assert!(page.snippet.contains("能量工厂"), "{}", page.snippet);
 
-            // 2 个字仍走 LIKE 兜底（trigram 不能查短于 3 字的词）。
+            // 2 个字走 char-level FTS（trigram 不能查短于 3 字的词）。
             let short = crate::commands::search_global(&database, "能量", 10).unwrap();
             assert!(short.iter().any(|hit| hit.kind == "page" && hit.page == Some(7)));
+
+            // 单字也走 char-level FTS，不再全表 LIKE。
+            let single = crate::commands::search_global(&database, "熵", 10).unwrap();
+            assert!(!single.iter().any(|hit| hit.kind == "page"), "没出现过的单字不应命中");
         }
 
         // 更新同一页：旧词必须从 FTS 里去掉，新词能搜到。
@@ -458,7 +462,25 @@ mod tests {
             }
             database.execute("DROP TABLE IF EXISTS page_index_fts", []).unwrap();
             database.execute("DROP TABLE IF EXISTS notebook_page_index_fts", []).unwrap();
-            // 当前建库脚本已含 v23 的 page_count；模拟 v21 时先移除，迁移才能重新加列。
+            // 当前建库脚本已含 v23/v24 的表；模拟 v21 时先移除，迁移才能重建。
+            for trigger in [
+                "page_index_chars_ai",
+                "page_index_chars_ad",
+                "page_index_chars_au",
+                "notebook_page_index_chars_ai",
+                "notebook_page_index_chars_ad",
+                "notebook_page_index_chars_au",
+            ] {
+                database.execute(&format!("DROP TRIGGER IF EXISTS {trigger}"), []).unwrap();
+            }
+            for table in [
+                "page_index_char_fts",
+                "page_index_chars",
+                "notebook_page_index_char_fts",
+                "notebook_page_index_chars",
+            ] {
+                database.execute(&format!("DROP TABLE IF EXISTS {table}"), []).unwrap();
+            }
             database.execute("ALTER TABLE notebooks DROP COLUMN page_count", []).unwrap();
             database.execute("PRAGMA user_version = 21", []).unwrap();
             crate::db::migrate(&database).unwrap();
@@ -510,6 +532,19 @@ mod tests {
         let p95 = durations[(durations.len() * 95 / 100).min(durations.len() - 1)];
         println!("30k 页 FTS 查询 p95 = {p95:?}");
         assert!(p95 < Duration::from_millis(100), "P95 超过 100ms：{p95:?}");
+
+        let mut short_durations = Vec::new();
+        for _ in 0..20 {
+            let database = state.db().unwrap();
+            let started = Instant::now();
+            let hits = crate::commands::search_global(&database, "能量", 40).unwrap();
+            short_durations.push(started.elapsed());
+            assert!(!hits.is_empty(), "大库上短词索引应能命中");
+        }
+        short_durations.sort();
+        let short_p95 = short_durations[(short_durations.len() * 95 / 100).min(short_durations.len() - 1)];
+        println!("30k 页短词 P95 = {short_p95:?}");
+        assert!(short_p95 < Duration::from_millis(100), "短词 P95 超过 100ms：{short_p95:?}");
     }
 
     #[test]

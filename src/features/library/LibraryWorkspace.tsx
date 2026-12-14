@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import { pushUndo } from '../undo/undoStack'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import {
@@ -49,7 +50,7 @@ interface LibraryWorkspaceProps {
 type BusyState = { kind: 'import' | 'verify' | 'relocate' | 'delete' | 'rename' | 'export'; id?: string } | null
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 function formatBytes(bytes: number): string {

@@ -9,7 +9,7 @@
 
 ## 0.79–0.81 批次：下划线、缩略图、FTS5、缩放记忆、表格预览、深色封面、手写本文字层/撤销/页管理、PDF 文本框、单文档备份（已发布）
 
-基线：0.82.0。单测 **356**（45 files）、Rust **166 + 3 ignored**、回归脚本 **72 个 STEP**、schema **v23**。
+基线：0.83.0。单测 **359**（46 files）、Rust **168 + 3 ignored**、回归脚本 **73 个 STEP**、schema **v24**。
 
 | 范围 | 命令 | 结果 |
 | --- | --- | --- |
@@ -26,6 +26,11 @@
 | PDF 缩放记忆 | `STEP=zoom-memory` | 新书 100%；两次放大到 120% 并落盘 `pdfnote.pdf.scale.doc1=1.2`；整页刷新重开仍 120%；点「恢复 100%」再刷新仍 100% |
 | 表格识别预览 | `AI_READY=1 STEP=table-recognize` | 标注右键菜单出现「识别表格」；预览阶段不动卡片；取消不写；「追加到笔记」保留摘录；「替换摘录」写入 Markdown；⌘Z 撤销恢复原摘录、⇧⌘Z 重做 |
 | 单文档备份 | `cargo test --lib document_bundle` | 快照只含目标文档与卡片；其它文档/手写本被裁掉；manifest `scope=document`；合并导入到空库成功；覆盖恢复被拒绝 |
+| 学习上限可配（0.83） | `vitest run src/features/settings/limits.test.ts`、`settings-smoke` | 复习 20–1000、索引 100–5000，越界夹紧；默认 200 / 1200；设置往返 |
+| 错误本地化（0.83） | `vitest run src/utils/errors.test.ts` | 唯一约束/外键/锁定/缺表等映射中文；已是中文保持原样；未知英文加「操作失败：」 |
+| PDF 词级文字层（0.83） | `cargo test --lib pdf::writes_word_level`、`STEP=notebook`、PDFKit | 4 个词盒、整行一个 BT、4 次 Tm；PDFKit `string=能量工厂`，`findString` 整句/两字均命中；前端 4 个词盒 |
+| 墨迹换层（0.83） | `STEP=notebook-layer-move`、`cargo test --lib move_notebook_inks_between` | 套索选中后移到另一层并写回；撤销恢复原层；锁定层拒绝 |
+| 短词索引（0.83，schema v24） | `cargo test --lib page_index`、30k 基准 | 1–2 个 CJK 字走 char-FTS；单字「熵」命中手写本；30k 页短词 P95 **18.7ms**；ASCII 短词仍 LIKE |
 | 套索 / 整组移动（0.82） | `STEP=notebook-lasso`、`cargo test --lib move_notebook_inks` | 套索选中 1 笔；拖动后 bbox/points 平移并落库；撤销恢复；移出页面被后端拒绝 |
 | 荧光笔（0.82） | `STEP=notebook-highlight` | 画出 `style.highlight=true`、页面路径 opacity 0.32；撤销后笔迹归零；重做恢复 |
 | 图层拖拽排序（0.82） | `STEP=notebook-layers`、`cargo test --lib reorder_layers` | 三层拖到首位后顺序变化；撤销恢复原顺序、重做再变；后端拒绝未知图层 |

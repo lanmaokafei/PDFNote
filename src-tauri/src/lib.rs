@@ -150,6 +150,7 @@ pub fn run() {
             commands::delete_layer,
             commands::list_notebook_inks,
             commands::move_notebook_inks,
+            commands::move_notebook_inks_layer,
             commands::create_notebook_ink,
             commands::delete_notebook_ink,
             commands::list_canvas_inks,

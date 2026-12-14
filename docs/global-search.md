@@ -27,7 +27,7 @@
 
 - 文档**首次打开**时，前端用 pdf.js 逐页 `getTextContent()` 抽文本，每 20 页一批写入
   `page_index(document_id, page, text)`；已索引的页会跳过，第二次打开几乎不做事。
-- 最多索引 1200 页、单页 4000 字；切文档用 `AbortController` 中止，不会串书。
+- 默认最多索引 1200 页（设置可调 100–5000）、单页 4000 字；切文档用 `AbortController` 中止，不会串书。
 - 扫描页没有文本层时，索引器会把该页渲染成图交给 Apple Vision，识别出的文字按
   `source=ocr` 存进同一张 `page_index`；一条结果里文本层与 OCR 页没有区别。
 - OCR 逐页渲染 + 识别（约 0.3–1 秒/页），所以**不在打开文档时自动跑**：资料库的
@@ -74,7 +74,7 @@
 插入 / 更新 / 删除由 6 个触发器同步，备份整表重建也走同一条路。
 
 - 查询 **≥ 3 个字**走 `MATCH`（输入包成 FTS 短语，`"` 成对转义，避免 `AND`/`*` 被当语法）；
-- **1–2 个字**（如「熵」「MI」）trigram 无法命中，退回 LIKE，保证短词仍可搜；
+- **1–2 个 CJK 字**（如「熵」「能量」）走 `page_index_char_fts` / `notebook_page_index_char_fts`：按单字 token + 短语匹配相邻字，不再全表 LIKE；1–2 个 ASCII 字母仍退回 LIKE，避免把「MI」拆成字母误命中；
 - FTS 执行报错时也自动退回一次 LIKE，不让搜索整体失败。
 
 索引规模与清理在资料库「搜索索引」里：统计会显示索引正文大小，
@@ -92,7 +92,7 @@
 - 页内索引是「打开过或建过索引才有」：可用资料库的「搜索索引」一次补全整库。
 - OCR 识别质量受扫描清晰度影响；表格、公式与竖排文字可能识别不全。
 - 组内按相关性（标题 > 正文、命中次数与位置）排序，但没有 BM25、同义词与模糊匹配；
-  FTS 只用于页内全文，卡片 / 标题 / 标签仍是 LIKE。
+  FTS 只用于页内全文（trigram + 短词 char-FTS），卡片 / 标题 / 标签仍是 LIKE。
 - 命中页内文本时结果仍按文档更新时间、页码排序，FTS 只负责「哪些页命中」。
 
 ## 验证
@@ -111,7 +111,7 @@ cargo test --release --lib fts_query_stays_under_100ms -- --ignored --nocapture 
 STEP=library-index node scripts/mindmap-regression.mjs
 ```
 
-- `page_index` 单测覆盖：中文子串走 FTS、2 字退回 LIKE、更新后旧词失效、
+- `page_index` 单测覆盖：中文子串走 FTS、1–2 字走 char-FTS、更新后旧词失效、
   删除 + 重插后 FTS 同步、v21 → v22 迁移回填、孤儿清理、LIKE 转义与摘要截取。
 - 性能：100 本 × 300 页（30k 行）release 构建 P95 ≈ 17ms（阈值 100ms）。
 - `STEP=library-index` 覆盖索引大小显示与「清理孤儿索引」无孤儿时的提示。

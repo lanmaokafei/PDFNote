@@ -705,15 +705,45 @@ fn fts_match_expression(needle: &str) -> String {
     format!("\"{}\"", needle.replace('"', "\"\""))
 }
 
-/// 页内全文命中。use_fts 走 trigram 索引，否则走原来的 LIKE 全表扫。
+/// 1–2 字短词：只对 CJK 生效，避免把 "is" 拆成字母误命中英文单词。
+fn short_fts_expression(needle: &str) -> String {
+    let spaced = needle
+        .chars()
+        .map(|ch| ch.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("\"{}\"", spaced.replace('"', "\"\""))
+}
+
+fn is_cjk_short(needle: &str) -> bool {
+    let mut count = 0;
+    for ch in needle.chars() {
+        count += 1;
+        if count > 2 || (ch as u32) < 0x2E80 {
+            return false;
+        }
+    }
+    count > 0
+}
+
+/// 页内全文命中。short 走 char-level FTS，use_fts 走 trigram，否则 LIKE 全表扫。
 fn query_page_hits(
     connection: &Connection,
     needle: &str,
     pattern: &str,
     use_fts: bool,
+    short: bool,
     cap: i64,
 ) -> Result<Vec<GlobalHit>, String> {
-    let sql = if use_fts {
+    let sql = if short {
+        "SELECT p.document_id, d.title, p.page, p.text
+         FROM page_index p
+         JOIN documents d ON d.id = p.document_id
+         WHERE p.rowid IN (SELECT rowid FROM page_index_char_fts WHERE page_index_char_fts MATCH ?1)
+           AND d.id NOT IN (SELECT document_id FROM document_trash)
+           AND d.file_status = 'ready'
+         ORDER BY d.updated_at DESC, p.page ASC LIMIT ?2"
+    } else if use_fts {
         "SELECT p.document_id, d.title, p.page, p.text
          FROM page_index p
          JOIN documents d ON d.id = p.document_id
@@ -730,7 +760,13 @@ fn query_page_hits(
            AND d.file_status = 'ready'
          ORDER BY d.updated_at DESC, p.page ASC LIMIT ?2"
     };
-    let value = if use_fts { fts_match_expression(needle) } else { pattern.to_string() };
+    let value = if short {
+        short_fts_expression(needle)
+    } else if use_fts {
+        fts_match_expression(needle)
+    } else {
+        pattern.to_string()
+    };
     let mut statement = connection.prepare(sql).map_err(|error| error.to_string())?;
     let rows = statement
         .query_map(rusqlite::params![value, cap], |row| {
@@ -752,15 +788,22 @@ fn query_page_hits(
     rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
 }
 
-/// 手写本页的 OCR 索引命中，同样是 FTS / LIKE 双通道。
+/// 手写本页的 OCR 索引命中，同样是 char-FTS / trigram / LIKE 三通道。
 fn query_notebook_page_hits(
     connection: &Connection,
     needle: &str,
     pattern: &str,
     use_fts: bool,
+    short: bool,
     cap: i64,
 ) -> Result<Vec<GlobalHit>, String> {
-    let sql = if use_fts {
+    let sql = if short {
+        "SELECT npi.notebook_id, n.title, npi.page, npi.text
+         FROM notebook_page_index npi
+         JOIN notebooks n ON n.id = npi.notebook_id
+         WHERE npi.rowid IN (SELECT rowid FROM notebook_page_index_char_fts WHERE notebook_page_index_char_fts MATCH ?1)
+         ORDER BY n.updated_at DESC, npi.page ASC LIMIT ?2"
+    } else if use_fts {
         "SELECT npi.notebook_id, n.title, npi.page, npi.text
          FROM notebook_page_index npi
          JOIN notebooks n ON n.id = npi.notebook_id
@@ -773,7 +816,13 @@ fn query_notebook_page_hits(
          WHERE npi.text LIKE ?1 ESCAPE '\\'
          ORDER BY n.updated_at DESC, npi.page ASC LIMIT ?2"
     };
-    let value = if use_fts { fts_match_expression(needle) } else { pattern.to_string() };
+    let value = if short {
+        short_fts_expression(needle)
+    } else if use_fts {
+        fts_match_expression(needle)
+    } else {
+        pattern.to_string()
+    };
     let mut statement = connection.prepare(sql).map_err(|error| error.to_string())?;
     let rows = statement
         .query_map(rusqlite::params![value, cap], |row| {
@@ -906,22 +955,29 @@ pub fn search_global(
         hits.push(row);
     }
 
-    // 页内全文：够 3 个字走 FTS5 trigram；短词或 FTS 语法异常时退回 LIKE，保证不漏。
+    // 页内全文：1–2 个 CJK 字走 char-FTS，≥3 字走 trigram；异常都退回 LIKE，保证不漏。
     let use_fts = needle.chars().count() >= FTS_MIN_CHARS;
-    let page_hits = if use_fts {
-        query_page_hits(connection, needle, &pattern, true, cap)
-            .or_else(|_| query_page_hits(connection, needle, &pattern, false, cap))?
+    let short = is_cjk_short(needle);
+    let page_hits = if short {
+        query_page_hits(connection, needle, &pattern, false, true, cap)
+            .or_else(|_| query_page_hits(connection, needle, &pattern, false, false, cap))?
+    } else if use_fts {
+        query_page_hits(connection, needle, &pattern, true, false, cap)
+            .or_else(|_| query_page_hits(connection, needle, &pattern, false, false, cap))?
     } else {
-        query_page_hits(connection, needle, &pattern, false, cap)?
+        query_page_hits(connection, needle, &pattern, false, false, cap)?
     };
     hits.extend(page_hits);
 
     // 手写本页：OCR 索引（source 无需区分，识别过才有行）。
-    let notebook_page_hits = if use_fts {
-        query_notebook_page_hits(connection, needle, &pattern, true, cap)
-            .or_else(|_| query_notebook_page_hits(connection, needle, &pattern, false, cap))?
+    let notebook_page_hits = if short {
+        query_notebook_page_hits(connection, needle, &pattern, false, true, cap)
+            .or_else(|_| query_notebook_page_hits(connection, needle, &pattern, false, false, cap))?
+    } else if use_fts {
+        query_notebook_page_hits(connection, needle, &pattern, true, false, cap)
+            .or_else(|_| query_notebook_page_hits(connection, needle, &pattern, false, false, cap))?
     } else {
-        query_notebook_page_hits(connection, needle, &pattern, false, cap)?
+        query_notebook_page_hits(connection, needle, &pattern, false, false, cap)?
     };
     hits.extend(notebook_page_hits);
 
@@ -1535,6 +1591,16 @@ pub fn move_notebook_inks(
 }
 
 #[tauri::command]
+pub fn move_notebook_inks_layer(
+    state: State<'_, AppState>,
+    notebook_id: String,
+    ids: Vec<String>,
+    layer_id: String,
+) -> Result<(), String> {
+    notebooks::move_notebook_inks_layer(&state, notebook_id, ids, layer_id)
+}
+
+#[tauri::command]
 pub fn list_notebook_inks(
     state: State<'_, AppState>,
     notebook_id: String,
@@ -1701,6 +1767,7 @@ mod tests {
                     y: 0.2,
                     width: 0.5,
                     height: 0.05,
+                    words: Vec::new(),
                 }],
             }],
         )

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import { ViewportPortal, useReactFlow } from '@xyflow/react'
 import { Eraser, Eye, EyeOff, Layers, Lock, LockOpen, PenLine, Plus, Trash2 } from 'lucide-react'
 import type { CanvasInk, Layer, LayerMember } from '../../domain/card'
@@ -38,7 +39,7 @@ export interface CanvasInkApi {
 }
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 function pathOf(points: Array<[number, number]>): string {

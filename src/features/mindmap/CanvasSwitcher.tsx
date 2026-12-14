@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import type { MindmapCanvas } from '../../domain/card'
 import {
   createMindmapCanvas,
@@ -21,7 +22,7 @@ interface CanvasSwitcherProps {
 }
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 /** 画布下拉 + 新建 / 重命名 / 删除；独立视图与嵌入分栏共用。 */

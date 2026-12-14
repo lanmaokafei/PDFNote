@@ -30,7 +30,17 @@ import {
   readYearlyBookGoal,
   saveYearlyBookGoal,
 } from '../reading/readingStats'
-import './SettingsDialog.css'
+import {
+  INDEX_PAGES_MAX,
+  INDEX_PAGES_MIN,
+  REVIEW_LIMIT_MAX,
+  REVIEW_LIMIT_MIN,
+  readIndexPageLimit,
+  readReviewLimit,
+  saveIndexPageLimit,
+  saveReviewLimit,
+} from './limits'
+import './SettingsDialog.css' 
 
 interface SettingsDialogProps {
   onClose: () => void
@@ -62,6 +72,8 @@ export function SettingsDialog({ onClose, onSaved, onCheckUpdate }: SettingsDial
   const [fsrs, setFsrs] = useState<FsrsSettings>(readFsrsSettings)
   // 年度阅读目标：失焦或回车时落库，避免输入过程中每敲一位就写一次。
   const [yearGoal, setYearGoal] = useState(String(readYearlyBookGoal()))
+  const [reviewLimit, setReviewLimit] = useState(String(readReviewLimit()))
+  const [indexPages, setIndexPages] = useState(String(readIndexPageLimit()))
 
   useEffect(() => {
     let active = true
@@ -352,6 +364,47 @@ export function SettingsDialog({ onClose, onSaved, onCheckUpdate }: SettingsDial
                 }}
               />
               <small>1–{MAX_YEARLY_BOOK_GOAL} 本，默认 12 本。</small>
+            </label>
+          </div>
+        </section>
+
+        <section className="settings-fsrs settings-limits" aria-label="队列与索引上限" data-testid="settings-limits">
+          <h3>队列与索引上限</h3>
+          <p className="settings-fsrs-intro">
+            只影响本机；超过复习上限的卡片会留在待复习统计里，下次继续。索引上限之外的页不会进全库搜索。
+          </p>
+          <div className="settings-fsrs-grid">
+            <label>
+              <span>每次复习最多</span>
+              <input
+                type="number"
+                min={REVIEW_LIMIT_MIN}
+                max={REVIEW_LIMIT_MAX}
+                value={reviewLimit}
+                data-testid="settings-review-limit"
+                onChange={(event) => setReviewLimit(event.target.value)}
+                onBlur={() => setReviewLimit(String(saveReviewLimit(Number(reviewLimit))))}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+                }}
+              />
+              <small>{REVIEW_LIMIT_MIN}–{REVIEW_LIMIT_MAX} 张，默认 200 张。</small>
+            </label>
+            <label>
+              <span>单本索引最多</span>
+              <input
+                type="number"
+                min={INDEX_PAGES_MIN}
+                max={INDEX_PAGES_MAX}
+                value={indexPages}
+                data-testid="settings-index-pages"
+                onChange={(event) => setIndexPages(event.target.value)}
+                onBlur={() => setIndexPages(String(saveIndexPageLimit(Number(indexPages))))}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+                }}
+              />
+              <small>{INDEX_PAGES_MIN}–{INDEX_PAGES_MAX} 页，默认 1200 页。</small>
             </label>
           </div>
         </section>

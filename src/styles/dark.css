@@ -1453,3 +1453,17 @@ html[data-theme="dark"] .settings-test-button {
   color: var(--dk-text) !important;
   background: var(--dk-surface-3) !important;
 }
+
+
+html[data-theme="dark"] .notebook-selection-bar {
+  border-color: #3c5144;
+  color: #d7e4dc;
+  background: #1d2721;
+}
+
+html[data-theme="dark"] .notebook-selection-bar select,
+html[data-theme="dark"] .notebook-selection-bar button {
+  border-color: #3c5144;
+  color: #d7e4dc;
+  background: #26302a;
+}

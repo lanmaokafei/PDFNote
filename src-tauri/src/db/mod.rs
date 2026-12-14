@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use std::{path::Path, time::Duration};
 
-pub const SCHEMA_VERSION: u32 = 23;
+pub const SCHEMA_VERSION: u32 = 24;
 const INIT_SQL: &str = include_str!("../../migrations/001_init.sql");
 const DOCUMENT_PROGRESS_SQL: &str = include_str!("../../migrations/002_document_progress.sql");
 const COLLABORATION_SQL: &str = include_str!("../../migrations/003_collaboration.sql");
@@ -25,6 +25,7 @@ const NOTEBOOK_PAGE_INDEX_SQL: &str = include_str!("../../migrations/020_noteboo
 const BOARD_LAYOUT_SQL: &str = include_str!("../../migrations/021_board_layout.sql");
 const PAGE_INDEX_FTS_SQL: &str = include_str!("../../migrations/022_page_index_fts.sql");
 const NOTEBOOK_PAGES_SQL: &str = include_str!("../../migrations/023_notebook_pages.sql");
+const SHORT_WORD_INDEX_SQL: &str = include_str!("../../migrations/024_short_word_index.sql");
 
 pub fn open(path: &Path) -> Result<Connection, String> {
     let connection = Connection::open(path).map_err(|error| error.to_string())?;
@@ -56,7 +57,38 @@ pub fn quick_check(connection: &Connection) -> Result<(), String> {
     }
 }
 
+/// 把 CJK 字符拆成空格分隔的单字 token，供短词 char-level FTS 使用。
+/// 迁移中的触发器也依赖它，所以必须在执行迁移前注册。
+pub fn register_sql_functions(connection: &Connection) -> Result<(), String> {
+    use rusqlite::functions::FunctionFlags;
+    connection
+        .create_scalar_function(
+            "pdfnote_char_text",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |context| {
+                let text: String = context.get(0)?;
+                let mut out = String::with_capacity(text.len() + text.len() / 2);
+                for ch in text.chars() {
+                    if (ch as u32) >= 0x2E80 {
+                        if !out.is_empty() && !out.ends_with(' ') {
+                            out.push(' ');
+                        }
+                        out.push(ch);
+                        out.push(' ');
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                Ok(out.trim_end().to_string())
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 pub fn migrate(connection: &Connection) -> Result<(), String> {
+    register_sql_functions(connection)?;
     let version: u32 = connection
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|error| error.to_string())?;
@@ -65,7 +97,7 @@ pub fn migrate(connection: &Connection) -> Result<(), String> {
             "数据库 schema 版本 {version} 高于当前应用支持的版本 {SCHEMA_VERSION}"
         ));
     }
-    let migrations: [(&str, u32); 23] = [
+    let migrations: [(&str, u32); 24] = [
         (INIT_SQL, 1),
         (DOCUMENT_PROGRESS_SQL, 2),
         (COLLABORATION_SQL, 3),
@@ -89,6 +121,7 @@ pub fn migrate(connection: &Connection) -> Result<(), String> {
         (BOARD_LAYOUT_SQL, 21),
         (PAGE_INDEX_FTS_SQL, 22),
         (NOTEBOOK_PAGES_SQL, 23),
+        (SHORT_WORD_INDEX_SQL, 24),
     ];
     for (sql, target_version) in migrations {
         if target_version > version {

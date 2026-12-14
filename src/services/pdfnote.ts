@@ -261,6 +261,12 @@ export interface ExportImageFile {
   base64: string
 }
 
+export interface NotebookPdfTextWord {
+  text: string
+  x: number
+  width: number
+}
+
 export interface NotebookPdfTextLine {
   text: string
   /** 归一化 0–1，左上原点。 */
@@ -268,6 +274,8 @@ export interface NotebookPdfTextLine {
   y: number
   width: number
   height: number
+  /** 可选词盒；缺省时后端按整行写。 */
+  words?: NotebookPdfTextWord[]
 }
 
 export interface NotebookPdfPage {
@@ -672,6 +680,11 @@ export async function updateLayer(
 export async function deleteLayer(id: string): Promise<void> {
   desktopOnly()
   return invoke('delete_layer', { id })
+}
+
+export async function moveNotebookInksLayer(notebookId: string, ids: string[], layerId: string): Promise<void> {
+  desktopOnly()
+  return invoke('move_notebook_inks_layer', { notebookId, ids, layerId })
 }
 
 export async function moveNotebookInks(notebookId: string, ids: string[], dx: number, dy: number): Promise<void> {

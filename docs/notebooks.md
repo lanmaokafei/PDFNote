@@ -60,7 +60,7 @@ notebook_inks(id, notebook_id, page, layer_id, bbox_x/y/width/height, style_json
 
 - 整本 PDF：A4、每页一张 JPEG（`renderNotebookPdfPages` 用 Canvas 重绘，隐藏图层不出现）。
 - 默认勾选「PDF 带可搜索文字层」：导出时逐页跑 Apple Vision（`recognize_page_lines`），
-  把每行文字与归一化行盒一起传给 `save_notebook_pdf`，Rust 写成 **渲染模式 3（不可见）** 的文本对象。
+  把每行文字与归一化行盒一起传给 `save_notebook_pdf`；0.83 起再按字符宽度分配词盒（`pdfWords.ts`），Rust 按词 `Tm/Tj` 写入 **渲染模式 3（不可见）** 文本对象，选择更贴合笔迹。
 - 字体用 Type0 + `Identity-H`，不嵌入中文字体——文字不画出来，缺字不影响观感；
   另写一份 ToUnicode，把 UTF-16 码元映射回 Unicode。PDFKit 实测 `document.string` 可读到
   「能量工厂」，`findString` 命中 1 次、搜不存在的词 0 次，Preview 的搜索走同一条链路。
@@ -77,7 +77,7 @@ notebook_inks(id, notebook_id, page, layer_id, bbox_x/y/width/height, style_json
 ## 已知边界
 
 - 撤销 / 重做覆盖落笔、擦除、整组移动、新建/删除图层与图层改名；0.82 起有套索与荧光笔：套索框选整笔、拖动整组移动（可撤销，不能缩放/旋转/改层），仍没有形状与压感。
-- 文本层依赖 Apple Vision：字迹潦草时识别不全，导出的文字层只覆盖识别到的行；文字不可见，位置按 OCR 行盒估算，可能比笔迹略偏。
+- 文本层依赖 Apple Vision：字迹潦草时识别不全，导出的文字层只覆盖识别到的行；文字不可见，位置按 OCR 行盒估算，词盒再按字符宽度分配，可能比笔迹略偏；PDFKit `findString` 实测跨词仍可搜到整句。
 - 页面只能上移 / 下移，不能拖拽排序；插页 / 删页 / 移动都可撤销。
 - 不能把笔记本页面插入 PDF 或脑图。
 - 图层不能跨本子共享，也不能把墨迹从一层移到另一层。

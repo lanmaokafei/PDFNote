@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import {
   getDocument,
   GlobalWorkerOptions,
@@ -190,7 +191,7 @@ const RECALL_TEMPLATE = `【主旨】
 【精读清单】3–5 章 / 还没弄懂的问题`
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 function updateSet(previous: Set<number>, page: number, included: boolean): Set<number> {

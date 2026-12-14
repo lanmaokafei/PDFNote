@@ -5,11 +5,11 @@ import {
   type PDFDocumentProxy,
 } from './pdfjs'
 import { listPageIndexPages, readPdfChunk, recognizePageLines, savePageIndex } from '../../services/pdfnote'
+import { readIndexPageLimit } from '../settings/limits'
 
 GlobalWorkerOptions.workerSrc = '/pdfjs/pdf.worker.legacy.min.mjs'
 
-/** 与 PDF 全页搜索保持一致：最多索引 1200 页，单页 4000 字。 */
-const MAX_PAGES = 1200
+/** 单页最多保留 4000 字；总页数由设置里的索引上限控制（默认 1200）。 */
 const BATCH = 10
 const MAX_CHARS = 4000
 /** OCR 用的渲染尺寸：字够清楚，又不会让 Vision 太慢。 */
@@ -38,12 +38,12 @@ export interface IndexResult {
 export async function indexDocument(
   pdf: PDFDocumentProxy,
   documentId: string,
-  options: { ocr?: boolean; signal: AbortSignal; onProgress?: (progress: IndexProgress) => void },
+  options: { ocr?: boolean; signal: AbortSignal; maxPages?: number; onProgress?: (progress: IndexProgress) => void },
 ): Promise<IndexResult> {
   const { ocr = false, signal, onProgress } = options
 
   const indexed = new Set(await listPageIndexPages(documentId))
-  const total = Math.min(pdf.numPages, MAX_PAGES)
+  const total = Math.min(pdf.numPages, options.maxPages ?? readIndexPageLimit())
   const pending: number[] = []
   for (let page = 1; page <= total; page += 1) {
     if (!indexed.has(page)) pending.push(page)

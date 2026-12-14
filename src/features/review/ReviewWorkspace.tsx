@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import { Copy, Eye, Pencil, RefreshCw, Sparkles } from 'lucide-react'
 import type { Card, Rating, ReviewStats } from '../../domain/card'
 import { ContextMenu } from '../../ui/ContextMenu'
 import { MathText } from '../../ui/MathText'
 import { useContextMenu } from '../../ui/contextMenuCore'
 import { getReviewStats, listDueCards, updateCardContent } from '../../services/pdfnote'
+import { readReviewLimit } from '../settings/limits'
 import { hintCard } from '../../services/ai'
 import { useCardStore } from '../../store/cardStore'
 import { MATCH_LABELS, evaluateAnswer } from './answerMatch'
@@ -46,7 +48,7 @@ const RATING_OPTIONS: Array<{
 ]
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 function dayStartIso(): string {
@@ -133,7 +135,7 @@ export function ReviewWorkspace({ onCardsChanged, cardIds = null, onClearFilter 
     setError('')
     try {
       const [cards, nextStats] = await Promise.all([
-        listDueCards(new Date().toISOString(), 200, filterKey ? filterKey.split(',') : undefined),
+        listDueCards(new Date().toISOString(), readReviewLimit(), filterKey ? filterKey.split(',') : undefined),
         getReviewStats(dayStartIso()),
       ])
       if (!mountedRef.current || requestId !== loadRequestRef.current) return

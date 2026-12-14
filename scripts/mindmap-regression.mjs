@@ -415,6 +415,14 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       notebook.page_count -= 1
       return { ...notebook }
     },
+    move_notebook_inks_layer: (args) => {
+      const ids = new Set(args?.ids ?? [])
+      for (const ink of notebookInkState) {
+        if (!ids.has(ink.id) || ink.notebook_id !== args?.notebookId) continue
+        ink.layer_id = args?.layerId ?? ink.layer_id
+      }
+      return null
+    },
     move_notebook_inks: (args) => {
       const dx = args?.dx ?? 0
       const dy = args?.dy ?? 0
@@ -939,6 +947,7 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
           size: (page?.base64 ?? '').length,
           lineCount: (page?.lines ?? []).length,
           lines: (page?.lines ?? []).map((line) => line?.text ?? ''),
+          lineWords: (page?.lines ?? []).map((line) => (line?.words ?? []).length),
         })),
       }
       return args?.destination ?? ''
@@ -4787,6 +4796,54 @@ if (process.env.STEP === 'notebook-lasso') {
   process.exit(problems.length ? 1 : 0)
 }
 
+// STEP=notebook-layer-move：套索选中后把整笔移到另一图层。
+if (process.env.STEP === 'notebook-layer-move') {
+  await page.locator('.app-segment', { hasText: '笔记本' }).click()
+  await page.waitForSelector('.notebook-shelf', { timeout: 10000 })
+  await page.locator('.notebook-primary').click()
+  await page.locator('[data-testid="notebook-title"]').fill('换层回归')
+  await page.locator('[data-testid="notebook-create"]').click()
+  await page.waitForSelector('.notebook-page', { timeout: 10000 })
+  await page.waitForTimeout(400)
+  await page.waitForSelector('.notebook-layers', { timeout: 5000 })
+  await page.locator('.notebook-layers header button').click()
+  await page.waitForTimeout(300)
+  const layerIds = await page.evaluate(() => [...document.querySelectorAll('.notebook-layer')].map((node) => node.getAttribute('data-layer-id')))
+
+  const box = await page.locator('.notebook-page').first().boundingBox()
+  if (!box) problems.push('没有笔记本页面')
+  else {
+    const x = box.x + box.width * 0.3
+    const y = box.y + box.height * 0.25
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    for (let step = 1; step <= 8; step += 1) await page.mouse.move(x + step * 12, y, { steps: 1 })
+    await page.mouse.up()
+    await page.waitForTimeout(400)
+  }
+  const originalLayer = await page.evaluate(() => window.__notebookInkState[0]?.layer_id ?? '')
+  const targetLayer = layerIds.find((id) => id !== originalLayer) ?? layerIds[0]
+  await page.locator('[data-testid="notebook-select"]').click()
+  await page.mouse.move(box.x + box.width * 0.15, box.y + box.height * 0.18)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.62, box.y + box.height * 0.32, { steps: 6 })
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  await page.waitForSelector('[data-testid="notebook-selection-bar"]', { timeout: 3000 })
+  await page.locator('[data-testid="notebook-move-layer"]').selectOption(targetLayer)
+  await page.waitForTimeout(600)
+  const moved = await page.evaluate(() => window.__notebookInkState[0]?.layer_id ?? '')
+  if (moved !== targetLayer) problems.push(`换层没有写回：${moved} vs ${targetLayer}`)
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(600)
+  const undone = await page.evaluate(() => window.__notebookInkState[0]?.layer_id ?? '')
+  if (undone !== originalLayer) problems.push(`撤销换层没有恢复：${undone} vs ${originalLayer}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'notebook-layer-move', targetLayer, moved, undone }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=notebook-highlight：荧光笔画线与撤销。
 if (process.env.STEP === 'notebook-highlight') {
   await page.locator('.app-segment', { hasText: '笔记本' }).click()
@@ -5182,6 +5239,9 @@ if (process.env.STEP === 'notebook') {
   }
   if (!pdfExport?.pages[0]?.lines.includes('手写笔记')) {
     problems.push(`PDF 文字层内容不对：${JSON.stringify(pdfExport?.pages[0]?.lines)}`)
+  }
+  if (pdfExport?.pages[0]?.lineWords?.[0] !== 4) {
+    problems.push(`PDF 词盒没有写入：${JSON.stringify(pdfExport?.pages[0]?.lineWords)}`)
   }
 
   // 返回书架并删除

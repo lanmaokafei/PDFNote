@@ -182,3 +182,8 @@ PDFNote-backup-YYYYMMDD-HHMMSS.zip
 - `tmp/` 中未完成的导入/恢复暂存会在下次启动清理。
 - 所有评分在一个事务中同时更新 Card 与 review_logs；崩溃不会留下半条评分。
 - 覆盖导入在单事务内完成，校验失败或中途错误会回滚，不破坏当前数据。
+
+
+## 短词索引（schema v24）
+
+`page_index_chars` / `notebook_page_index_chars` 是派生表：保存 CJK 单字空格分隔文本，外接 `page_index_char_fts` / `notebook_page_index_char_fts`（unicode61）。`page_index` / `notebook_page_index` 的增删改用触发器同步；备份只复制原始索引表，恢复时由触发器重建短词表，不单独打包。

@@ -589,6 +589,45 @@ pub fn move_notebook_inks(
     Ok(())
 }
 
+/// 把选中的整笔移到另一个图层；目标层必须属于同一本且未锁定。
+pub fn move_notebook_inks_layer(
+    state: &AppState,
+    notebook_id: String,
+    ids: Vec<String>,
+    layer_id: String,
+) -> Result<(), String> {
+    if ids.is_empty() || ids.len() > 200 {
+        return Err("一次只能移动 1–200 笔墨迹".into());
+    }
+    let mut database = state.db()?;
+    let transaction = database.transaction().map_err(|error| error.to_string())?;
+    let target_ok: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM layers
+             WHERE id = ?1 AND scope = 'notebook' AND owner_id = ?2 AND locked = 0)",
+            params![layer_id, notebook_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !target_ok {
+        return Err("目标图层不存在或已锁定".into());
+    }
+    for id in &ids {
+        let affected = transaction
+            .execute(
+                "UPDATE notebook_inks SET layer_id = ?1, updated_at = ?2
+                 WHERE id = ?3 AND notebook_id = ?4",
+                params![layer_id, now(), id, notebook_id],
+            )
+            .map_err(|error| error.to_string())?;
+        if affected == 0 {
+            return Err("笔迹不存在或属于其它本子".into());
+        }
+    }
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 pub fn list_notebook_inks(state: &AppState, notebook_id: String) -> Result<Vec<NotebookInk>, String> {
     let database = state.db()?;
     let exists: bool = database
@@ -843,6 +882,39 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("too long"));
+    }
+
+    #[test]
+    fn move_notebook_inks_between_layers_rejects_locked_target() {
+        let (_directory, state) = test_state();
+        let created = notebook(&state);
+        let first = list_layers(&state, "notebook".into(), created.id.clone()).unwrap()[0].clone();
+        let second = create_layer(
+            &state,
+            CreateLayerInput { scope: "notebook".into(), owner_id: created.id.clone(), name: "图层 2".into(), id: None, sort_order: None },
+        )
+        .unwrap();
+        let ink = create_notebook_ink(
+            &state,
+            CreateNotebookInkInput {
+                notebook_id: created.id.clone(),
+                page: 1,
+                layer_id: first.id.clone(),
+                bbox: bbox(),
+                style: json!({ "points": [[0.1, 0.1], [0.2, 0.2]] }),
+                id: None,
+            },
+        )
+        .unwrap();
+        update_layer(
+            &state,
+            UpdateLayerInput { id: first.id.clone(), name: None, visible: None, locked: Some(true) },
+        )
+        .unwrap();
+        move_notebook_inks_layer(&state, created.id.clone(), vec![ink.id.clone()], second.id.clone()).unwrap();
+        assert_eq!(list_notebook_inks(&state, created.id.clone()).unwrap()[0].layer_id, second.id);
+        let error = move_notebook_inks_layer(&state, created.id, vec![ink.id], first.id).unwrap_err();
+        assert!(error.contains("锁定"));
     }
 
     #[test]

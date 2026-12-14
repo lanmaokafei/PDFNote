@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { localizeErrorMessage } from '../../utils/errors'
 import { Boxes, FileText, Pencil, RefreshCw, RotateCcw, Search, Tags, Trash2 } from 'lucide-react'
 import type { Card, Document } from '../../domain/card'
 import { takeBoardFilter } from './pendingFilter'
@@ -76,7 +77,7 @@ function readGroupMode(): GroupMode {
 }
 
 function errorMessage(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason)
+  return localizeErrorMessage(reason)
 }
 
 export function BoardWorkspace({ onOpenMindmap, onCardsChanged }: BoardWorkspaceProps) {

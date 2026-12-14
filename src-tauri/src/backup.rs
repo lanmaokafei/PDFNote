@@ -241,6 +241,7 @@ fn export_document_to(
 fn filter_snapshot_to_document(snapshot: &Path, document_id: &str) -> Result<(), String> {
     let connection =
         rusqlite::Connection::open(snapshot).map_err(|error| error.to_string())?;
+    crate::db::register_sql_functions(&connection)?;
     connection
         .execute_batch("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;")
         .map_err(|error| error.to_string())?;

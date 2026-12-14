@@ -1,6 +1,6 @@
 [package]
 name = "pdfnote"
-version = "0.82.0"
+version = "0.83.0"
 description = "A local-first, card-centric PDF learning app"
 edition = "2021"
 rust-version = "1.77.2"
@@ -20,7 +20,7 @@ tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 thiserror = "2"

@@ -1523,3 +1523,13 @@ button.mindmap-field-label:hover { color: #456c43; }
   font-size: 10px;
   cursor: pointer;
 }
+
+/* 大画布低缩放概览：只画骨架，不挂节点 DOM。 */
+.mindmap-overview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}

@@ -3,7 +3,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import type { Card, Rating } from '../../domain/card'
 import { useCardStore } from '../../store/cardStore'
 
-export type MindmapFlowNode = Node<{ card_id: string; tone?: number }, 'mindmapCard'>
+export type MindmapFlowNode = Node<{ card_id: string; tone?: number; card?: Card }, 'mindmapCard'>
 
 import { MindmapNodeContext } from './MindmapContext'
 import { hasMathContent } from '../../ui/latex'
@@ -32,7 +32,8 @@ function sameNodeProps(previous: NodeProps<MindmapFlowNode>, next: NodeProps<Min
 }
 
 export const MindmapNode = memo(function MindmapNode({ data, selected }: NodeProps<MindmapFlowNode>) {
-  const card = useCardStore((state) => state.cardsById[data.card_id])
+  const storeCard = useCardStore((state) => state.cardsById[data.card_id])
+  const card = data.card ?? storeCard
   const context = useContext(MindmapNodeContext)
   if (!context) throw new Error('MindmapNode must be rendered inside MindmapWorkspace')
   if (!card) return <div className="mindmap-node mindmap-node-missing">卡片已不可用</div>

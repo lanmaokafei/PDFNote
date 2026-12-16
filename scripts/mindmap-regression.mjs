@@ -270,6 +270,63 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
 
   const handlers = {
     get_bootstrap_status: () => ({ database_ready: true, schema_version: 6, document_count: 1, card_count: cardState.length }),
+    list_mindmap_skeleton: (args) => {
+      const canvasId = args?.canvasId ?? 'main'
+      const ids = layoutMembership[canvasId] ?? []
+      const counts = new Map()
+      const inbound = new Map()
+      for (const card of cardState) {
+        if (card.parent_id && ids.includes(card.id)) counts.set(card.parent_id, (counts.get(card.parent_id) ?? 0) + 1)
+      }
+      for (const link of linkState) {
+        if (ids.includes(link.target_card_id) && ids.includes(link.source_card_id)) {
+          inbound.set(link.target_card_id, (inbound.get(link.target_card_id) ?? 0) + 1)
+        }
+      }
+      window.__skeletonCalls = (window.__skeletonCalls ?? 0) + 1
+      return ids.map((id, index) => {
+        const card = cardState.find((item) => item.id === id)
+        if (!card) return null
+        const seeded = cards.findIndex((item) => item.id === id)
+        const isSeededOnMain = seeded >= 0 && canvasId === 'main'
+        let x
+        let y
+        if (dense && seeded >= 0) {
+          x = 80 + (seeded % 24) * 300
+          y = 80 + Math.floor(seeded / 24) * 190
+        } else {
+          x = isSeededOnMain ? 80 + seeded * 260 : 80 + (index % 6) * 280
+          y = isSeededOnMain ? 80 + (cards[seeded].parent_id ? 160 : 0) : 80 + Math.floor(index / 6) * 200
+        }
+        return {
+          id: card.id,
+          parent_id: card.parent_id ?? null,
+          sort_order: card.sort_order ?? 0,
+          collapsed: Boolean(card.collapsed),
+          title: card.question || card.excerpt?.slice(0, 80) || '未命名卡片',
+          document_id: card.document_id ?? null,
+          page: card.page ?? null,
+          x,
+          y,
+          has_image: Boolean(card.excerpt_image),
+          child_count: counts.get(card.id) ?? 0,
+          inbound_count: inbound.get(card.id) ?? 0,
+        }
+      }).filter(Boolean)
+    },
+    list_cards_by_ids: (args) => {
+      const ids = args?.ids ?? []
+      const includeImages = Boolean(args?.includeImages)
+      return ids.map((id) => cardState.find((card) => card.id === id)).filter(Boolean).map((card) => ({
+        ...card,
+        excerpt_image: includeImages ? card.excerpt_image : null,
+      }))
+    },
+    get_card_image: (args) => cardState.find((card) => card.id === args?.cardId)?.excerpt_image ?? null,
+    list_card_links_for_cards: (args) => {
+      const ids = new Set(args?.ids ?? [])
+      return linkState.filter((link) => ids.has(link.source_card_id) && ids.has(link.target_card_id))
+    },
     list_cards: () => { window.__listCardsCalls = (window.__listCardsCalls ?? 0) + 1; return cardState },
     set_card_collapsed: (args) => {
       const card = cardState.find((item) => item.id === args?.id)
@@ -1269,6 +1326,87 @@ if (process.env.STEP === 'perf') {
     settleMs,
     ...metrics,
   }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
+// STEP=large-canvas：大画布分片模式不调用 list_cards，只按视口挂窗口节点。
+// 用法：STEP=large-canvas CARD_COUNT=900 node scripts/mindmap-regression.mjs
+if (process.env.STEP === 'large-canvas') {
+  await page.locator('.app-segment', { hasText: '脑图' }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.mindmap-node').length > 0, null, { timeout: 120000 })
+  await page.waitForTimeout(1500)
+  const snapshot = await page.evaluate(() => ({
+    listCardsCalls: window.__listCardsCalls ?? 0,
+    skeletonCalls: window.__skeletonCalls ?? 0,
+    nodes: document.querySelectorAll('.mindmap-node').length,
+    perf: window.__mindmapPerf ?? null,
+    c1Content: document.querySelector('.mindmap-node')?.textContent?.slice(0, 40) ?? '',
+  }))
+  if (CARD_COUNT > 800) {
+    if (snapshot.listCardsCalls !== 0) problems.push(`大画布不应调用 list_cards：${snapshot.listCardsCalls}`)
+    if (snapshot.skeletonCalls < 1) problems.push('大画布没有走骨架接口')
+    if (snapshot.nodes < 1 || snapshot.nodes > 80) problems.push(`窗口节点数不对：${snapshot.nodes}`)
+    if (!snapshot.perf?.skeleton || snapshot.perf.skeleton !== CARD_COUNT) {
+      problems.push(`骨架数量不对：${JSON.stringify(snapshot.perf)}`)
+    }
+  }
+
+  let dragged = null
+  if (snapshot.nodes > 0) {
+    const node = page.locator('.react-flow__node').first()
+    const id = await node.getAttribute('data-id')
+    const box = await node.boundingBox()
+    if (box && id) {
+      await page.mouse.move(box.x + box.width / 2, box.y + 20)
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width / 2 + 90, box.y + 60, { steps: 8 })
+      await page.mouse.up()
+      await page.waitForTimeout(700)
+      dragged = await page.evaluate((nodeId) => {
+        const rows = (window.__layoutState ?? []).filter((row) => row.card_id === nodeId)
+        return { id: nodeId, row: rows[rows.length - 1] ?? null }
+      }, id)
+      if (!dragged?.row) problems.push('大画布拖动后没有保存坐标')
+    }
+  }
+  await page.locator('button', { hasText: '整理' }).last().click()
+  await page.waitForTimeout(900)
+  const afterArrange = await page.evaluate(() => ({
+    nodes: document.querySelectorAll('.mindmap-node').length,
+    perf: window.__mindmapPerf ?? null,
+  }))
+  if (afterArrange.nodes < 1 || afterArrange.nodes > 80) problems.push(`整理后窗口节点数不对：${afterArrange.nodes}`)
+
+  // 低缩放：节点 DOM 清零，改画离屏概览 canvas。
+  const host = await page.locator('.mindmap-flow-host').boundingBox()
+  if (host) {
+    await page.mouse.move(host.x + host.width / 2, host.y + host.height / 2)
+    await page.keyboard.down('Meta')
+    for (let i = 0; i < 8; i += 1) {
+      await page.mouse.wheel(0, 300)
+      await page.waitForTimeout(120)
+      const zoom = await page.evaluate(() => {
+        const viewport = document.querySelector('.react-flow__viewport')
+        return viewport ? Number(new DOMMatrix(getComputedStyle(viewport).transform).a.toFixed(3)) : 1
+      })
+      if (zoom < 0.4) break
+    }
+    await page.keyboard.up('Meta')
+    await page.waitForTimeout(500)
+  }
+  const overview = await page.evaluate(() => ({
+    canvas: document.querySelectorAll('.mindmap-overview').length,
+    nodes: document.querySelectorAll('.mindmap-node').length,
+    zoom: (() => {
+      const viewport = document.querySelector('.react-flow__viewport')
+      return viewport ? Number(new DOMMatrix(getComputedStyle(viewport).transform).a.toFixed(3)) : 1
+    })(),
+  }))
+  if (overview.zoom < 0.45 && overview.canvas !== 1) problems.push(`低缩放没有概览 canvas：${JSON.stringify(overview)}`)
+  if (overview.zoom < 0.45 && overview.nodes !== 0) problems.push(`低缩放仍挂节点 DOM：${overview.nodes}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'large-canvas', cardCount: CARD_COUNT, ...snapshot, dragged, afterArrange, overview }, null, 2))
   process.exit(problems.length ? 1 : 0)
 }
 

@@ -54,10 +54,14 @@ import {
   exportAnkiTxt,
   exportMarkdownFile,
   exportOpmlFile,
+  getCardImage,
   isTauriRuntime,
   listCardLinks,
+  listCardsByIds,
   listMindmapCanvases,
   listMindmapLayout,
+  listMindmapSkeleton,
+  type CardSkeleton,
   moveCardsToCanvas,
   restoreCardPlacement,
   moveCard,
@@ -156,6 +160,45 @@ const minimapNodeStrokeColor = (node: { data?: unknown }) =>
   toneAt(((node.data ?? {}) as { tone?: number }).tone ?? 0).ink
 // 超过这个规模不再自动 fitView：1483 个节点铺满屏幕时缩放会被压到下限，什么也看不清。
 const AUTO_FIT_NODE_LIMIT = 400
+/** 超过这个节点数进入大画布分片模式：只拿骨架，节点按视口窗口取全文。 */
+const LARGE_CANVAS_THRESHOLD = 800
+/** 正常缩放下一屏最多挂载的完整节点数（含缓冲区）。 */
+const LARGE_WINDOW_LIMIT = 80
+/** 窗口外全文卡片缓存上限，超出按加载顺序淘汰。 */
+const LARGE_CARD_CACHE_LIMIT = 300
+
+function skeletonToCard(row: CardSkeleton): Card {
+  return {
+    id: row.id,
+    source_ref: row.document_id && row.page
+      ? { document_id: row.document_id, page: row.page, bbox: { x: 0, y: 0, width: 0, height: 0 } }
+      : null,
+    excerpt: '',
+    user_note: '',
+    question: row.title,
+    tags: [],
+    parent_id: row.parent_id,
+    sort_order: row.sort_order,
+    collapsed: row.collapsed,
+    stability: 0,
+    difficulty: 0,
+    elapsed_days: 0,
+    scheduled_days: 0,
+    learning_steps: 0,
+    due: new Date(0).toISOString(),
+    last_review: null,
+    reps: 0,
+    lapses: 0,
+    review_state: 'new',
+    surface_pdf: false,
+    surface_mindmap: true,
+    surface_review: false,
+    excerpt_image: null,
+    link_aliases: '',
+    created_at: '',
+    updated_at: '',
+  }
+}
 // 大图的「适应视图」只框住前若干个节点，保证缩放后文字仍然可读。
 const READABLE_FIT_NODES = 40
 // 低缩放时不渲染边：338 个节点能带出 1000+ 条 smoothstep 路径，拖拽时每帧都要重算，
@@ -214,8 +257,8 @@ interface ConfirmationState {
 }
 
 function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, documentTitle = null, fixedCanvasId = null }: MindmapWorkspaceProps) {
-  const cardsById = useCardStore((state) => state.cardsById)
-  const loadCards = useCardStore((state) => state.loadCards)
+  const storeCardsById = useCardStore((state) => state.cardsById)
+  const loadStoreCards = useCardStore((state) => state.loadCards)
   const createCardInStore = useCardStore((state) => state.createCard)
   const removeFromMindmap = useCardStore((state) => state.removeFromMindmap)
   const deleteCard = useCardStore((state) => state.deleteCard)
@@ -241,12 +284,47 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
   const [searchIndex, setSearchIndex] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const canvasResolvedRef = useRef(!documentId)
+  // 大画布模式：整画布只有骨架，cardsById 指向 local 合成表；小画布继续用全局 store。
+  const [largeActive, setLargeActive] = useState(false)
+  const largeActiveRef = useRef(false)
+  const [largeCardsById, setLargeCardsById] = useState<Record<string, Card>>({})
+  const largeBaseCardsRef = useRef<Record<string, Card>>({})
+  const largeCardsByIdRef = useRef<Record<string, Card>>({})
+  const [largeSkeleton, setLargeSkeleton] = useState<Record<string, CardSkeleton>>({})
+  const largeSkeletonRef = useRef<Record<string, CardSkeleton>>({})
+  const largeLoadedRef = useRef<string[]>([])
+  const largeFullIdsRef = useRef<Set<string>>(new Set())
+  const largeWindowRef = useRef<Set<string>>(new Set())
+  const largeGenerationRef = useRef(0)
+  const largeRequestRef = useRef(0)
+  const [largeWindowIds, setLargeWindowIds] = useState<ReadonlySet<string>>(new Set())
+  const [largeViewportTick, setLargeViewportTick] = useState(0)
+  const cardsById = largeActive ? largeCardsById : storeCardsById
+  const cardsByIdRef = useRef<Record<string, Card>>(cardsById)
+  cardsByIdRef.current = cardsById
+  const refreshRef = useRef<() => Promise<string[]>>(async () => [])
+  const loadCards = useCallback(async () => {
+    if (largeActiveRef.current) {
+      await refreshRef.current()
+      return
+    }
+    await loadStoreCards()
+  }, [loadStoreCards])
+  const largeInboundCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const row of Object.values(largeSkeleton)) {
+      if (row.inbound_count > 0) counts.set(row.id, row.inbound_count)
+    }
+    return counts
+  }, [largeSkeleton])
   /** 当前画布的 mindmap_layout 成员；surface_mindmap 只是「在任意画布出现」的派生开关。 */
   const [layoutCardIds, setLayoutCardIds] = useState<ReadonlySet<string>>(new Set())
   /** 这批成员属于哪张画布；切换过程中旧成员仍渲染，避免 React Flow 被卸载。 */
   const [layoutScope, setLayoutScope] = useState('')
   const [ankiOpen, setAnkiOpen] = useState(false)
   const [positions, setPositions] = useState<Record<string, Point>>({})
+  const positionsRef = useRef<Record<string, Point>>({})
+  positionsRef.current = positions
   const [measuredSizes, setMeasuredSizes] = useState<Record<string, { width: number; height: number }>>({})
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
   /** 画布涂鸦 / 图层：世界坐标墨迹 + 卡片分层显隐（schema v11）。 */
@@ -331,11 +409,17 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
    */
   const [lite, setLite] = useState(false)
   const liteRef = useRef(false)
+  const overviewRef = useRef<HTMLCanvasElement | null>(null)
+  const overviewDrawRef = useRef<() => void>(() => {})
+  const lastViewportRef = useRef<Viewport>({ x: 0, y: 0, zoom: 1 })
   const handleViewportMove = useCallback((_event: unknown, viewport: Viewport) => {
+    lastViewportRef.current = viewport
     const next = viewport.zoom < (liteRef.current ? 0.55 : 0.45)
-    if (next === liteRef.current) return
-    liteRef.current = next
-    setLite(next)
+    if (next !== liteRef.current) {
+      liteRef.current = next
+      setLite(next)
+    }
+    if (largeActiveRef.current) overviewDrawRef.current()
   }, [])
   const [exporting, setExporting] = useState(false)
   const [links, setLinks] = useState<CardLink[]>([])
@@ -422,7 +506,161 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     () => getOrderedMindmapCards(cards, collapsedIds, recallActive ? recallSort : 'order'),
     [cards, collapsedIds, recallActive, recallSort],
   )
-  const visibleIds = useMemo(() => new Set(orderedVisibleCards.map((card) => card.id)), [orderedVisibleCards])
+
+  // 大画布只把视口窗口内的节点交给 React Flow；小画布沿用全量。
+  const displayCards = useMemo(
+    () => (largeActive
+      ? (lite ? [] : orderedVisibleCards.filter((card) => largeWindowIds.has(card.id)))
+      : orderedVisibleCards),
+    [largeActive, largeWindowIds, lite, orderedVisibleCards],
+  )
+  const displayIds = useMemo(() => new Set(displayCards.map((card) => card.id)), [displayCards])
+  // 大画布低缩放：不挂节点 DOM，用离屏 canvas 画整张骨架的色块与父子连线。
+  const drawOverview = useCallback(() => {
+    const canvas = overviewRef.current
+    const host = hostRef.current
+    if (!canvas || !host) return
+    const rect = host.getBoundingClientRect()
+    if (rect.width < 2 || rect.height < 2) return
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const width = Math.round(rect.width * dpr)
+    const height = Math.round(rect.height * dpr)
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+    }
+    const context = canvas.getContext('2d')
+    if (!context) return
+    context.setTransform(dpr, 0, 0, dpr, 0, 0)
+    context.clearRect(0, 0, rect.width, rect.height)
+    const viewport = lastViewportRef.current
+    const zoom = viewport.zoom
+    const tx = viewport.x
+    const ty = viewport.y
+    const screenOf = (point: Point) => ({ x: point.x * zoom + tx, y: point.y * zoom + ty })
+    const byId = new Map(orderedVisibleCards.map((card) => [card.id, card]))
+    context.strokeStyle = 'rgba(122, 141, 126, 0.32)'
+    context.lineWidth = 1
+    context.beginPath()
+    for (const card of orderedVisibleCards) {
+      if (!card.parent_id || !byId.has(card.parent_id)) continue
+      const child = positions[card.id]
+      const parent = positions[card.parent_id]
+      if (!child || !parent) continue
+      const a = screenOf(parent)
+      const b = screenOf(child)
+      context.moveTo(a.x + 8, a.y + 6)
+      context.lineTo(b.x, b.y + 6)
+    }
+    context.stroke()
+    const blockW = Math.max(5, Math.min(14, 240 * zoom))
+    const blockH = Math.max(4, Math.min(10, 150 * zoom))
+    for (const card of orderedVisibleCards) {
+      const point = positions[card.id]
+      if (!point) continue
+      const screen = screenOf(point)
+      if (screen.x + blockW < 0 || screen.x > rect.width || screen.y + blockH < 0 || screen.y > rect.height) continue
+      context.fillStyle = toneAt(toneByCard.get(card.id) ?? 0).bar
+      context.globalAlpha = 0.82
+      context.fillRect(screen.x, screen.y, blockW, blockH)
+    }
+    context.globalAlpha = 1
+  }, [orderedVisibleCards, positions, toneByCard])
+  overviewDrawRef.current = drawOverview
+  useEffect(() => {
+    if (!largeActive || !lite) return
+    drawOverview()
+    const host = hostRef.current
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => drawOverview())
+    if (host) observer?.observe(host)
+    return () => observer?.disconnect()
+  }, [drawOverview, largeActive, largeViewportTick, lite])
+  // 大画布窗口：按当前视口取距离中心最近的 ≤80 张卡，只给这些节点取全文。
+  useEffect(() => {
+    if (!largeActive || !hasLoaded || lite) return
+    const host = hostRef.current
+    if (!host) return
+    const rect = host.getBoundingClientRect()
+    if (rect.width < 2 || rect.height < 2) return
+    const viewport = getViewport()
+    const zoom = Math.max(0.01, viewport.zoom)
+    const worldW = rect.width / zoom
+    const worldH = rect.height / zoom
+    const left = -viewport.x / zoom - worldW * 0.6
+    const right = -viewport.x / zoom + worldW * 1.6
+    const top = -viewport.y / zoom - worldH * 0.6
+    const bottom = -viewport.y / zoom + worldH * 1.6
+    const centerX = -viewport.x / zoom + worldW / 2
+    const centerY = -viewport.y / zoom + worldH / 2
+    const candidates = orderedVisibleCards
+      .map((card) => ({ card, point: positions[card.id] }))
+      .filter((item) => item.point && item.point.x >= left && item.point.x <= right && item.point.y >= top && item.point.y <= bottom)
+      .sort((a, b) => (
+        Math.hypot(a.point!.x - centerX, a.point!.y - centerY)
+        - Math.hypot(b.point!.x - centerX, b.point!.y - centerY)
+      ))
+      .slice(0, LARGE_WINDOW_LIMIT)
+      .map((item) => item.card.id)
+    const sameWindow = candidates.length === largeWindowRef.current.size
+      && candidates.every((id) => largeWindowRef.current.has(id))
+    const needed = candidates.filter((id) => !largeFullIdsRef.current.has(id))
+    if (sameWindow && needed.length === 0) return
+    const generation = largeGenerationRef.current
+    const request = ++largeRequestRef.current
+    void (async () => {
+      try {
+        const fetched = needed.length ? await listCardsByIds(needed, false) : []
+        if (generation !== largeGenerationRef.current || request !== largeRequestRef.current) return
+        const withImages = await Promise.all(fetched.map(async (card) => {
+          if (!largeSkeletonRef.current[card.id]?.has_image) return card
+          try {
+            const image = await getCardImage(card.id)
+            return image ? { ...card, excerpt_image: image } : card
+          } catch {
+            return card
+          }
+        }))
+        if (generation !== largeGenerationRef.current || request !== largeRequestRef.current) return
+        for (const card of withImages) {
+          largeFullIdsRef.current.add(card.id)
+          largeLoadedRef.current = largeLoadedRef.current.filter((id) => id !== card.id)
+          largeLoadedRef.current.push(card.id)
+        }
+        const keep = new Set(candidates)
+        const evicted: string[] = []
+        while (largeLoadedRef.current.length > LARGE_CARD_CACHE_LIMIT) {
+          const oldest = largeLoadedRef.current.shift()
+          if (!oldest) break
+          if (keep.has(oldest)) {
+            largeLoadedRef.current.push(oldest)
+            break
+          }
+          largeFullIdsRef.current.delete(oldest)
+          evicted.push(oldest)
+        }
+        largeWindowRef.current = keep
+        const fetchedById = Object.fromEntries(withImages.map((card) => [card.id, card]))
+        setLargeCardsById((current) => {
+          const next = { ...current, ...fetchedById }
+          for (const id of evicted) {
+            const base = largeBaseCardsRef.current[id]
+            if (base) next[id] = base
+          }
+          return next
+        })
+        setLargeWindowIds(keep)
+        ;(window as unknown as { __mindmapPerf?: Record<string, unknown> }).__mindmapPerf = {
+          ...((window as unknown as { __mindmapPerf?: Record<string, unknown> }).__mindmapPerf ?? {}),
+          fullLoaded: largeFullIdsRef.current.size,
+        }
+      } catch (reason) {
+        if (generation === largeGenerationRef.current) setError(`大画布窗口加载失败：${errorMessage(reason)}`)
+      }
+    })()
+    // 只在视口交互结束 / 可见集合变化时触发，不按帧取数。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [largeActive, hasLoaded, lite, largeViewportTick, orderedVisibleCards, positions])
+
 
   /**
    * 大图上「适应视图」只框住前几十个节点：1483 个节点全部塞进 700px 宽的分栏时，
@@ -435,8 +673,24 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
   useEffect(() => {
     visibleCardsRef.current = orderedVisibleCards
   }, [orderedVisibleCards])
+  const switchToOutline = useCallback(() => {
+    if (largeActiveRef.current) {
+      setNotice('大画布分片模式暂不支持大纲视图；已保持画布模式。')
+      return
+    }
+    setViewMode('outline')
+  }, [])
   const fitReadable = useCallback((duration = 0) => {
     const current = visibleCardsRef.current
+    if (largeActiveRef.current) {
+      // 大画布只挂窗口节点；fitView 指向未挂载节点会失效，改为把第一个节点移到视口中心。
+      const first = current[0]
+      const point = first ? positionsRef.current[first.id] : undefined
+      if (point) {
+        void setCenter(point.x + NODE_WIDTH / 2, point.y + NODE_ESTIMATED_HEIGHT / 2, { zoom: 1, duration })
+        return
+      }
+    }
     const options = current.length > AUTO_FIT_NODE_LIMIT
       ? {
         ...FIT_VIEW_OPTIONS,
@@ -445,7 +699,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
       }
       : { ...FIT_VIEW_OPTIONS, duration }
     void fitViewInstance(options)
-  }, [fitViewInstance])
+  }, [fitViewInstance, setCenter])
   // 跨画布移动后切到目标画布：等新画布加载完再 fitView，让搬过去的子树进视野。
   const pendingMoveFitRef = useRef(false)
   useEffect(() => {
@@ -571,12 +825,12 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
   // 节点 data 与卡片列表同生命周期：位置/选中变化重建 nodes 时复用同一对象，
   // React Flow 才不会把“位置更新”误判成“节点内容更新”。
   const nodeData = useMemo(() => {
-    const map = new Map<string, { card_id: string; tone: number }>()
-    for (const card of orderedVisibleCards) {
-      map.set(card.id, { card_id: card.id, tone: toneByCard.get(card.id) ?? 0 })
+    const map = new Map<string, { card_id: string; tone: number; card: Card }>()
+    for (const card of displayCards) {
+      map.set(card.id, { card_id: card.id, tone: toneByCard.get(card.id) ?? 0, card })
     }
     return map
-  }, [orderedVisibleCards, toneByCard])
+  }, [displayCards, toneByCard])
 
   /**
    * 复用没变化的节点对象：React Flow 的 `adoptUserNodes` 对「引用未变」的节点走快路径，
@@ -587,7 +841,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     const cache = nodeCache
     const next: MindmapFlowNode[] = []
     const seen = new Set<string>()
-    for (const card of orderedVisibleCards) {
+    for (const card of displayCards) {
       seen.add(card.id)
       const size = measuredSizes[card.id]
       const position = positions[card.id] ?? DEFAULT_NODE_POSITION
@@ -630,13 +884,13 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
       if (!seen.has(id)) cache.delete(id)
     }
     return next
-  }, [compact, measuredSizes, nodeCache, nodeData, orderedVisibleCards, positions, selectedIds])
+  }, [compact, displayCards, measuredSizes, nodeCache, nodeData, positions, selectedIds])
   const edges = useMemo<Edge[]>(() => {
     const edgeStyle = resolvedStyle.edge
     // 自定义边（圆点）只为小画布启用；大图退回内置折线，避免上千个边组件。
-    const dotted = edgeStyle !== 'hairline' && orderedVisibleCards.length <= CUSTOM_EDGE_LIMIT
-    const hierarchy = orderedVisibleCards.flatMap((card) => {
-      if (!card.parent_id || !visibleIds.has(card.parent_id)) return []
+    const dotted = edgeStyle !== 'hairline' && displayCards.length <= CUSTOM_EDGE_LIMIT
+    const hierarchy = displayCards.flatMap((card) => {
+      if (!card.parent_id || !displayIds.has(card.parent_id)) return []
       const base = {
         id: `${card.parent_id}->${card.id}`,
         source: card.parent_id,
@@ -661,7 +915,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
       }]
     })
     const references = links
-      .filter((link) => visibleIds.has(link.source_card_id) && visibleIds.has(link.target_card_id))
+      .filter((link) => displayIds.has(link.source_card_id) && displayIds.has(link.target_card_id))
       .map((link) => {
         const edge: Edge = {
           id: `link-${link.id}`,
@@ -687,13 +941,13 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
       })
     return [...hierarchy, ...references]
   }, [
+    displayCards,
+    displayIds,
     links,
-    orderedVisibleCards,
     resolvedStyle.edge,
     resolvedStyle.link,
     resolvedStyle.linkLabels,
     toneByCard,
-    visibleIds,
   ])
 
   const refresh = useCallback(async (): Promise<string[]> => {
@@ -702,16 +956,84 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     setLoading(true)
     setError('')
     try {
-      // 画布列表与布局 / 卡片 / 链接并行取，少一次串行 IPC 往返。
-      const [savedLayouts, , allLinks, list] = await Promise.all([
+      // 先拿骨架判断规模：大画布不调用 loadCards()，避免把整库全文塞进 store。
+      const [savedLayouts, allLinks, list, skeleton] = await Promise.all([
         listMindmapLayout(canvasId),
-        loadCards(),
         listCardLinks(),
         listMindmapCanvases(documentId ?? null),
+        listMindmapSkeleton(canvasId),
       ])
       timings.ipc = Math.round(performance.now() - perfStart)
-      setLinks(allLinks)
       setCanvases(list)
+      if (skeleton.length > LARGE_CANVAS_THRESHOLD) {
+        largeGenerationRef.current += 1
+        const skMap: Record<string, CardSkeleton> = {}
+        const cardsMap: Record<string, Card> = {}
+        const nextPositions: Record<string, Point> = {}
+        const unplaced: Card[] = []
+        for (const row of skeleton) {
+          skMap[row.id] = row
+          const card = skeletonToCard(row)
+          cardsMap[row.id] = card
+          if (row.x !== 0 || row.y !== 0) nextPositions[row.id] = { x: row.x, y: row.y }
+          else unplaced.push(card)
+        }
+        const missing: MindmapLayoutInput[] = []
+        if (unplaced.length) {
+          const arranged = buildTreeLayout(Object.values(cardsMap))
+          for (const card of unplaced) {
+            const point = arranged[card.id] ?? DEFAULT_NODE_POSITION
+            nextPositions[card.id] = point
+            missing.push({ card_id: card.id, canvas_id: canvasId, ...point })
+          }
+        }
+        largeSkeletonRef.current = skMap
+        largeBaseCardsRef.current = cardsMap
+        largeCardsByIdRef.current = cardsMap
+        cardsByIdRef.current = cardsMap
+        largeLoadedRef.current = []
+        largeFullIdsRef.current = new Set()
+        largeWindowRef.current = new Set()
+        largeActiveRef.current = true
+        setLargeActive(true)
+        setLargeSkeleton(skMap)
+        setLargeCardsById(cardsMap)
+        setLargeWindowIds(new Set())
+        setLinks(allLinks)
+        setPositions(nextPositions)
+        const scoped = new Set(skeleton.map((row) => row.id))
+        setLayoutCardIds(scoped)
+        setLayoutScope(canvasId)
+        setSelectedIds(new Set())
+        setHasLoaded(true)
+        if (missing.length) await saveMindmapLayout(missing)
+        timings.compute = Math.round(performance.now() - perfStart)
+        window.requestAnimationFrame(() => {
+          publishViewportCenter()
+          setLargeViewportTick((tick) => tick + 1)
+        })
+        ;(window as unknown as { __mindmapPerf?: unknown }).__mindmapPerf = {
+          ...timings,
+          paint: Math.round(performance.now() - perfStart),
+          cards: skeleton.length,
+          skeleton: skeleton.length,
+          fullLoaded: 0,
+        }
+        if (!compact && !initialFitRef.current) {
+          initialFitRef.current = true
+          setNotice(`这个画布有 ${skeleton.length} 个节点，已启用分片加载：只渲染视口内卡片，拖动或缩放查看其它区域。`)
+        }
+        return [...scoped]
+      }
+      largeActiveRef.current = false
+      setLargeActive(false)
+      setLargeSkeleton({})
+      setLargeCardsById({})
+      setLargeWindowIds(new Set())
+      window.requestAnimationFrame(() => setLargeViewportTick((tick) => tick + 1))
+      // 小画布沿用原来的全量加载路径。
+      await loadStoreCards()
+      setLinks(allLinks)
       // 卡片归属 = 这张画布里是否有 mindmap_layout 行；绝不把别的画布卡片顺手补进来。
       const scopedIds = new Set(savedLayouts.map((layout) => layout.card_id))
       const latestCards = Object.values(useCardStore.getState().cardsById).filter(
@@ -795,7 +1117,11 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     } finally {
       setLoading(false)
     }
-  }, [canvasId, compact, documentId, fitReadable, loadCards, publishViewportCenter])
+  }, [canvasId, compact, documentId, fitReadable, loadStoreCards, publishViewportCenter])
+  refreshRef.current = refresh
+  const handleLargeViewportEnd = useCallback(() => {
+    if (largeActiveRef.current) setLargeViewportTick((tick) => tick + 1)
+  }, [])
 
   /**
    * 打开文档时先确定画布归属（在加载卡片之前）：
@@ -990,7 +1316,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     setAnkiOpen(false)
     void refresh().then((scopedIds) => {
       const scoped = new Set(scopedIds)
-      const latest = Object.values(useCardStore.getState().cardsById)
+      const latest = Object.values(cardsByIdRef.current)
         .filter((card) => card.surface_mindmap && scoped.has(card.id))
       const summary = `已导入 ${result.imported} 张卡片、${result.groups} 个分组，跳过 ${result.skipped} 张重复题目。`
       // 上千张卡时后端已经按牌组层级给了坐标；再全量重排 + 写回 1400 多行布局既慢，
@@ -1171,11 +1497,11 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
 
 
   const changeParent = useCallback(async (cardId: string, parentId: string | null) => {
-    const latest = useCardStore.getState().cardsById[cardId]
+    const latest = cardsByIdRef.current[cardId]
     if (!latest || latest.parent_id === parentId || cardId === parentId) return
     await runTask(async () => {
       const sortOrder = nextSortOrder(
-        Object.values(useCardStore.getState().cardsById).filter((card) => card.surface_mindmap && card.id !== cardId),
+        Object.values(cardsByIdRef.current).filter((card) => card.surface_mindmap && card.id !== cardId),
         parentId,
       )
       // Cycle rejection is deliberately owned by the backend moveCard transaction.
@@ -1209,9 +1535,9 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
 
     void runTask(async () => {
       await persistPositions(batch)
-      const latest = useCardStore.getState().cardsById[draggedNode.id]
+      const latest = cardsByIdRef.current[draggedNode.id]
       if (latest && latest.parent_id !== dropTarget.id) {
-        const latestCards = Object.values(useCardStore.getState().cardsById).filter(
+        const latestCards = Object.values(cardsByIdRef.current).filter(
           (card) => card.surface_mindmap && card.id !== draggedNode.id,
         )
         await moveCard(draggedNode.id, dropTarget.id, nextSortOrder(latestCards, dropTarget.id))
@@ -1324,7 +1650,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
   }), [canvasId, cards, createCardInStore, editor, positions, runTask, syncCards])
 
   const toggleCard = useCallback(async (id: string) => {
-    const card = useCardStore.getState().cardsById[id]
+    const card = cardsByIdRef.current[id]
     if (!card || busy) return
     const nextCollapsed = recallActive ? recallExpandedIds.has(id) : !card.collapsed
 
@@ -1356,6 +1682,10 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
   }, [busy, recallActive, recallExpandedIds, runTask, syncCards])
 
   const startRecall = useCallback(() => {
+    if (largeActiveRef.current) {
+      setNotice('大画布分片模式暂不支持大纲与主动回忆；可先在大纲里查看小画布，或缩小画布。')
+      return
+    }
     sessionId.current = crypto.randomUUID()
     setRecallExpandedIds(new Set())
     setRevealedIds(new Set())
@@ -1403,7 +1733,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     })
 
     try {
-      const latest = useCardStore.getState().cardsById[id]
+      const latest = cardsByIdRef.current[id]
       if (!latest) throw new Error('卡片已不存在，无法评分。')
       await reviewCard(latest, rating, 'mindmap_recall', sessionId.current)
       // Mark first: even if refreshing fails, this session will not double-review the card.
@@ -1429,7 +1759,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
   }, [ratedIds, ratingPendingIds, revealedIds, syncCards])
 
   const toggleOutlineCollapse = useCallback((id: string) => {
-    const card = useCardStore.getState().cardsById[id]
+    const card = cardsByIdRef.current[id]
     if (!card || busy) return
     void runTask(async () => {
       await setCardCollapsed(id, !card.collapsed)
@@ -1464,7 +1794,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     // 直接读 DOM 值：快速输入后立刻按 Tab/回车时，state 可能还没提交到这次回调。
     const draft = (outlineInputRef.current?.value ?? outlineDraft).trim()
     setOutlineDraft('')
-    const card = useCardStore.getState().cardsById[id]
+    const card = cardsByIdRef.current[id]
     if (!card) return
     const field = outlineEditField(card)
     const current = card[field].trim()
@@ -1512,7 +1842,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
   /** 回车新建：同级插到当前行后面，⌘/Ctrl+回车挂到当前行下面。 */
   const createOutlineCard = useCallback(async (baseId: string, mode: 'sibling' | 'child') => {
     if (busy) return
-    const base = useCardStore.getState().cardsById[baseId]
+    const base = cardsByIdRef.current[baseId]
     if (!base) return
     const parentId = mode === 'child' ? base.id : base.parent_id
     const anchor = (parentId ? positions[parentId] : undefined)
@@ -1618,7 +1948,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     const before = snapshotOrder(cards)
     await applyCardOrder(plan)
     await syncCards()
-    const afterCards = Object.values(useCardStore.getState().cardsById)
+    const afterCards = Object.values(cardsByIdRef.current)
     const after = snapshotOrder(afterCards)
     const undoPlan = orderDiff(before, after)
     if (undoPlan.length === 0) return
@@ -1657,7 +1987,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     if (event.key === 'Enter') {
       event.preventDefault()
       const mode = event.metaKey || event.ctrlKey ? 'child' : 'sibling'
-      const card = useCardStore.getState().cardsById[id]
+      const card = cardsByIdRef.current[id]
       const draft = (outlineInputRef.current?.value ?? outlineDraft).trim()
       // 空行再回车没有意义：留在原地，避免连出空卡片。
       if (!draft && card && !card.question.trim() && !card.excerpt.trim() && !card.user_note.trim()) return
@@ -1801,7 +2131,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
       // 目标画布的实际落位由后端算出，重做时按它还原。
       const layouts = await listMindmapLayout(targetId)
       const layoutById = new Map(layouts.map((layout) => [layout.card_id, layout]))
-      const latest = useCardStore.getState().cardsById
+      const latest = cardsByIdRef.current
       const targetSnapshot = subtree.map((id) => {
         const layout = layoutById.get(id)
         const card = latest[id]
@@ -2154,7 +2484,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     }
     if (options.includeWorkspace) {
       sections.push({ id: 'workspace', title: '工作区', items: [
-        { id: 'outline', label: '切换到大纲', icon: ListTree, onSelect: () => setViewMode('outline') },
+        { id: 'outline', label: '切换到大纲', icon: ListTree, onSelect: switchToOutline },
         { id: 'export', label: '导出 Markdown', icon: Download, onSelect: () => void handleExportMarkdown() },
           { id: 'export-opml', label: '导出 OPML（分层背诵）', icon: Download, onSelect: () => void handleExportOpml() },
           { id: 'export-anki', label: '导出 AnkiDroid txt', icon: Download, onSelect: () => void handleExportAnki() },
@@ -2213,7 +2543,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
           { id: 'clear', label: '清空脑图卡片…', icon: Trash2, danger: true, disabled: busy || !cards.length, onSelect: () => setClearOpen(true) },
         ] },
         { id: 'view', title: '视图', items: [
-          { id: 'outline', label: '切换到大纲', icon: ListTree, onSelect: () => setViewMode('outline') },
+          { id: 'outline', label: '切换到大纲', icon: ListTree, onSelect: switchToOutline },
           { id: 'export', label: '导出 Markdown', icon: Download, onSelect: () => void handleExportMarkdown() },
           { id: 'export-opml', label: '导出 OPML（分层背诵）', icon: Download, onSelect: () => void handleExportOpml() },
           { id: 'export-anki', label: '导出 AnkiDroid txt', icon: Download, onSelect: () => void handleExportAnki() },
@@ -2249,7 +2579,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     busy,
     collapsedIds,
     childCounts,
-    inboundCounts: linkIndex.inboundCounts,
+    inboundCounts: largeActive ? largeInboundCounts : linkIndex.inboundCounts,
     lite,
     recallActive,
     revealedIds,
@@ -2271,7 +2601,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
     onExplain: (id: string) => void explainCard(id),
     onCycleTone: cycleTone,
   }), [
-    busy, childCounts, collapsedIds, cycleTone, explainCard, hintPendingIds, linkIndex, lite, openSource,
+    busy, childCounts, collapsedIds, cycleTone, explainCard, hintPendingIds, largeActive, largeInboundCounts, linkIndex, lite, openSource,
     rateCard, ratedIds, ratingPendingIds, recallActive, recallErrors, recallHints, requestHint, revealedIds,
     revealAnswer, toggleCard,
   ])
@@ -2413,7 +2743,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
         </div>
         <div className="mindmap-view-switch" aria-label="视图模式">
           <button type="button" className={viewMode === 'canvas' ? 'active' : ''} onClick={() => setViewMode('canvas')} aria-pressed={viewMode === 'canvas'}>画布</button>
-          <button type="button" className={viewMode === 'outline' ? 'active' : ''} onClick={() => setViewMode('outline')} aria-pressed={viewMode === 'outline'}>大纲</button>
+          <button type="button" className={viewMode === 'outline' ? 'active' : ''} onClick={switchToOutline} aria-pressed={viewMode === 'outline'}>大纲</button>
         </div>
         <div className="mindmap-toolbar-actions">
           {ink.toolbar()}
@@ -2433,7 +2763,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
         <div className="mindmap-float-actions">
           {ink.toolbar(true)}
           <button type="button" onClick={() => void refresh()} disabled={loading || busy}>刷新</button>
-          <button type="button" onClick={() => setViewMode('outline')}>大纲</button>
+          <button type="button" onClick={switchToOutline}>大纲</button>
           <button type="button" onClick={autoArrange} disabled={busy || !cards.length}>整理</button>
           <button type="button" onClick={() => setEditor('new')} disabled={busy}>新建</button>
           <button
@@ -2501,7 +2831,7 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
             onConnect={handleConnect}
             onMove={handleViewportMove}
             onMoveStart={beginInteraction}
-            onMoveEnd={endInteraction}
+            onMoveEnd={() => { endInteraction(); handleLargeViewportEnd() }}
             onNodeContextMenu={handleNodeContextMenu}
             onPaneContextMenu={handlePaneContextMenu}
             fitViewOptions={FIT_VIEW_OPTIONS}
@@ -2544,6 +2874,9 @@ function MindmapCanvas({ onCardsChanged, compact = false, documentId = null, doc
               />
             )}
               </ReactFlow>
+              {largeActive && lite && (
+                <canvas ref={overviewRef} className="mindmap-overview" aria-hidden="true" />
+              )}
             </div>
             {ink.panel}
             {viewMode === 'outline' && (

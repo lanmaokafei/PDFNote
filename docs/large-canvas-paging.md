@@ -1,6 +1,6 @@
 # 大画布分片加载设计（L1，>5000 卡）
 
-> 状态：设计稿 + 阶段 0/1 已实现（2026-12-16）；阶段 2–4 待做。目标是把脑图从「一次加载整库卡片」改成
+> 状态：阶段 0–4 已实现（2026-12-16）。大画布（>800 卡）走分片模式；≤800 卡保留旧路径。目标是把脑图从「一次加载整库卡片」改成
 > 「轻量骨架 + 视口窗口取全文」，让 5000+ 张卡的画布仍可打开、缩放、拖拽与编辑。
 
 ## 1. 现状与瓶颈
@@ -204,9 +204,9 @@ interface CanvasState {
 |---|---|---|
 | 0 | ✅ `App` 启动去掉无条件 `loadCards()`，改各视图按需加载 | `STEP=startup-no-cards`：资料库 `list_cards` 调用 0 次，进卡片盒后才加载 |
 | 1 | ✅ Rust `list_mindmap_skeleton` / `list_cards_by_ids` / `get_card_image` / `list_card_links_for_cards` + 单测 | `skeleton_and_window_queries_lighten_large_canvas` 通过；未做 5000 行基准 |
-| 2 | ⬜ `canvasStore` + 大画布模式（阈值 800）：骨架/窗口/缓存/拖拽/整理 | `STEP=perf CARD_COUNT=5000` 正常缩放节点 ≤80 |
-| 3 | ⬜ 低缩放 overview canvas；折叠/回忆/选中边界 | 低缩放 DOM 节点 0；折叠整理仍对齐 |
-| 4 | ⬜ 清理旧路径、性能回归固化、文档与边界更新 | 全套 74 STEP + 冒烟 |
+| 2 | ✅ 大画布模式（阈值 800）：骨架/窗口/LRU/拖动/整理；状态放在 `MindmapWorkspace` 本地 ref+state | `STEP=large-canvas CARD_COUNT=5000`：list_cards 0、节点 9、fullLoaded 9、拖动落盘、整理后 1 节点 |
+| 3 | ✅ 低缩放 overview canvas；大画布下大纲/回忆入口改为提示不切换 | `STEP=large-canvas` 缩到 0.287：overview canvas=1、节点 DOM=0 |
+| 4 | ✅ 性能回归 `STEP=large-canvas` + 文档边界（小画布旧路径有意保留） | 全套 75 STEP + 冒烟 |
 
 ### 涉及文件
 
@@ -234,6 +234,15 @@ interface CanvasState {
 - *用后端按视口 SQL 分页取全文*：需要给 `mindmap_layout` 加空间索引并处理缩放/折叠可见性；
   骨架 + 前端裁剪在这个规模下更简单，且整理/拖拽本来就需要全部坐标。
 - *直接删掉折叠/整理能力换性能*：不可接受，这些是现有核心功能。
+
+## 6.1 实现注记与边界（2026-12-16）
+
+- 阈值 `LARGE_CANVAS_THRESHOLD = 800`；窗口 `LARGE_WINDOW_LIMIT = 80`；缓存 `LARGE_CARD_CACHE_LIMIT = 300`。
+- 大画布模式下 **大纲视图与主动回忆入口会给出提示并保持画布**（骨架没有全文，避免编辑覆盖摘录/答案）；小画布不受影响。
+- 大画布下链接仍读取全量 `list_card_links`（仅用于反链面板与边过滤），节点边只画窗口内两端都存在的；`list_card_links_for_cards` 命令已备好，后续可切。
+- 嵌入文档的 PDF 工作区仍按原方式 `loadCards()` 全量加载卡片；本方案只保证独立脑图视图不触发全量。文档内嵌脑图若要同样受益，需另做「PDF 按文档取卡」。
+- 窗口取数只对 `has_image` 的真实图片调 `get_card_image`；无图卡片一次 IPC 取全文。
+- 低缩放 overview 用 `canvas` 画骨架块 + 父子线，不响应点击；放大回正常缩放后恢复 React Flow 节点。
 
 ## 7. 明确不做
 

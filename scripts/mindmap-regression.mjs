@@ -270,7 +270,7 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
 
   const handlers = {
     get_bootstrap_status: () => ({ database_ready: true, schema_version: 6, document_count: 1, card_count: cardState.length }),
-    list_cards: () => cardState,
+    list_cards: () => { window.__listCardsCalls = (window.__listCardsCalls ?? 0) + 1; return cardState },
     set_card_collapsed: (args) => {
       const card = cardState.find((item) => item.id === args?.id)
       if (card) card.collapsed = Boolean(args?.collapsed)
@@ -4928,6 +4928,22 @@ if (process.env.STEP === 'notebook-layers') {
 
   await browser.close()
   console.log(JSON.stringify({ problems, step: 'notebook-layers', before, after, undone, redone }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
+// STEP=startup-no-cards：启动到资料库不预加载卡片，进入卡片盒后才按需加载。
+if (process.env.STEP === 'startup-no-cards') {
+  await page.waitForSelector('.document-card', { timeout: 15000 })
+  await page.waitForTimeout(500)
+  const initial = await page.evaluate(() => window.__listCardsCalls ?? 0)
+  if (initial !== 0) problems.push(`资料库首屏不应全量加载卡片：${initial}`)
+  await page.locator('.app-segment', { hasText: '卡片盒' }).click()
+  await page.waitForSelector('.board-card', { timeout: 10000 })
+  const afterBoard = await page.evaluate(() => window.__listCardsCalls ?? 0)
+  if (afterBoard < 1) problems.push('进入卡片盒后没有加载卡片')
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'startup-no-cards', initial, afterBoard }, null, 2))
   process.exit(problems.length ? 1 : 0)
 }
 

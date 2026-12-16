@@ -93,7 +93,7 @@ function buildFourteenDayTrend(stats: ReviewStats | null) {
 }
 
 export function ReviewWorkspace({ onCardsChanged, cardIds = null, onClearFilter }: ReviewWorkspaceProps) {
-  const loadCards = useCardStore((state) => state.loadCards)
+  const reloadCardsIfLoaded = useCardStore((state) => state.reloadCardsIfLoaded)
   const [queue, setQueue] = useState<Card[]>([])
   const [stats, setStats] = useState<ReviewStats | null>(null)
   const [loading, setLoading] = useState(true)
@@ -200,7 +200,7 @@ export function ReviewWorkspace({ onCardsChanged, cardIds = null, onClearFilter 
 
   const refreshCommittedData = useCallback(async () => {
     const [cardsResult, statsResult] = await Promise.allSettled([
-      loadCards(),
+      reloadCardsIfLoaded(),
       getReviewStats(dayStartIso()),
     ])
     let callbackFailed = false
@@ -216,7 +216,7 @@ export function ReviewWorkspace({ onCardsChanged, cardIds = null, onClearFilter 
     } else {
       setNotice('')
     }
-  }, [loadCards, onCardsChanged])
+  }, [reloadCardsIfLoaded, onCardsChanged])
 
   const handleHint = async () => {
     if (!current || hintBusy) return

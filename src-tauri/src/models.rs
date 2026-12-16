@@ -311,6 +311,24 @@ pub struct CardLink {
     pub created_at: String,
 }
 
+/// 脑图大画布骨架：只读投影，不带长摘录与图片，供视口裁剪与低缩放概览使用。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardSkeleton {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub sort_order: i64,
+    pub collapsed: bool,
+    pub title: String,
+    pub document_id: Option<String>,
+    pub page: Option<u32>,
+    pub x: f64,
+    pub y: f64,
+    pub has_image: bool,
+    pub child_count: u32,
+    pub inbound_count: u32,
+}
+
 pub const CARD_LINK_COLUMNS: &str = "id, source_card_id, target_card_id, label, created_at";
 
 pub fn link_from_row(row: &Row<'_>) -> Result<CardLink, Error> {

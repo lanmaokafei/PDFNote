@@ -6,20 +6,31 @@ import { pushUndo } from '../features/undo/undoStack'
 
 interface CardState {
   cardsById: Record<string, Card>
+  /** 是否已完整拉过一次卡片；用于避免各视图重复全量加载。 */
+  loaded: boolean
   loadCards: () => Promise<void>
+  /** 只有之前已经加载过才刷新；资料库等不关心卡片的视图不会触发全量加载。 */
+  reloadCardsIfLoaded: () => Promise<void>
   createCard: (input: CreateCardInput, options?: { undoable?: boolean }) => Promise<Card>
   removeFromMindmap: (id: string, canvasId?: string) => Promise<void>
   deleteCard: (id: string) => Promise<void>
 }
 
-export const useCardStore = create<CardState>((set) => ({
+export const useCardStore = create<CardState>((set, get) => ({
   cardsById: {},
+  loaded: false,
 
   loadCards: async () => {
     const cards = await api.listCards()
     set({
       cardsById: Object.fromEntries(cards.map((card) => [card.id, card])),
+      loaded: true,
     })
+  },
+
+  reloadCardsIfLoaded: async () => {
+    if (!get().loaded) return
+    await get().loadCards()
   },
 
   createCard: async (input, options) => {

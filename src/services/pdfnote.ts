@@ -303,6 +303,41 @@ export async function purgeExpiredDocumentTrash(days = 30): Promise<number> {
 }
 
 /** 默认取满 10000 张：Anki 牌组导入后单库可能有数千张卡片，不能漏掉后面的画布。 */
+export interface CardSkeleton {
+  id: string
+  parent_id: string | null
+  sort_order: number
+  collapsed: boolean
+  title: string
+  document_id: string | null
+  page: number | null
+  x: number
+  y: number
+  has_image: boolean
+  child_count: number
+  inbound_count: number
+}
+
+export async function listMindmapSkeleton(canvasId = 'main'): Promise<CardSkeleton[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_mindmap_skeleton', { canvasId })
+}
+
+export async function listCardsByIds(ids: string[], includeImages = false): Promise<Card[]> {
+  if (!isTauriRuntime() || ids.length === 0) return []
+  return invoke('list_cards_by_ids', { ids, includeImages })
+}
+
+export async function getCardImage(cardId: string): Promise<string | null> {
+  if (!isTauriRuntime()) return null
+  return invoke('get_card_image', { cardId })
+}
+
+export async function listCardLinksForCards(ids: string[]): Promise<CardLink[]> {
+  if (!isTauriRuntime() || ids.length === 0) return []
+  return invoke('list_card_links_for_cards', { ids })
+}
+
 export async function listCards(limit = 10000): Promise<Card[]> {
   if (!isTauriRuntime()) return []
   return invoke('list_cards', { limit })

@@ -178,6 +178,161 @@ pub fn list_cards(state: &AppState, limit: Option<u32>) -> Result<Vec<Card>, Str
     Ok(cards)
 }
 
+/// 大画布骨架：一次返回整张画布的布局 + 轻量卡片信息，不含 excerpt 全文与图片。
+pub fn list_mindmap_skeleton(
+    state: &AppState,
+    canvas_id: String,
+) -> Result<Vec<crate::models::CardSkeleton>, String> {
+    let database = state.db()?;
+    let mut statement = database
+        .prepare(
+            "SELECT c.id, c.parent_id, c.sort_order, c.collapsed,
+                    CASE
+                      WHEN trim(c.question) <> '' THEN c.question
+                      WHEN trim(c.excerpt) <> '' THEN substr(trim(c.excerpt), 1, 80)
+                      WHEN trim(c.user_note) <> '' THEN substr(trim(c.user_note), 1, 80)
+                      ELSE '未命名卡片'
+                    END,
+                    c.document_id, c.page, ml.x, ml.y,
+                    CASE WHEN c.excerpt_image IS NOT NULL AND c.excerpt_image <> '' THEN 1 ELSE 0 END,
+                    (SELECT COUNT(*) FROM cards ch
+                     WHERE ch.parent_id = c.id
+                       AND NOT EXISTS (SELECT 1 FROM card_trash t WHERE t.card_id = ch.id)
+                       AND (ch.document_id IS NULL
+                         OR NOT EXISTS (SELECT 1 FROM document_trash d WHERE d.document_id = ch.document_id))),
+                    (SELECT COUNT(*) FROM card_links l
+                     JOIN cards src ON src.id = l.source_card_id
+                     WHERE l.target_card_id = c.id
+                       AND NOT EXISTS (SELECT 1 FROM card_trash t WHERE t.card_id = l.source_card_id)
+                       AND (src.document_id IS NULL
+                         OR NOT EXISTS (SELECT 1 FROM document_trash d WHERE d.document_id = src.document_id)))
+             FROM mindmap_layout ml
+             JOIN cards c ON c.id = ml.card_id
+             WHERE ml.canvas_id = ?1 AND c.surface_mindmap = 1
+               AND NOT EXISTS (SELECT 1 FROM card_trash t WHERE t.card_id = c.id)
+               AND (c.document_id IS NULL
+                 OR NOT EXISTS (SELECT 1 FROM document_trash d WHERE d.document_id = c.document_id))
+             ORDER BY c.id",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(params![canvas_id], |row| {
+            Ok(crate::models::CardSkeleton {
+                id: row.get(0)?,
+                parent_id: row.get(1)?,
+                sort_order: row.get(2)?,
+                collapsed: row.get::<_, i64>(3)? != 0,
+                title: row.get(4)?,
+                document_id: row.get(5)?,
+                page: row.get(6)?,
+                x: row.get(7)?,
+                y: row.get(8)?,
+                has_image: row.get::<_, i64>(9)? != 0,
+                child_count: row.get(10)?,
+                inbound_count: row.get(11)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+/// 按 id 批量取全文卡片；默认去掉 excerpt_image（图片另走 get_card_image）。
+pub fn list_cards_by_ids(
+    state: &AppState,
+    ids: Vec<String>,
+    include_images: bool,
+) -> Result<Vec<Card>, String> {
+    let mut ordered: Vec<String> = Vec::new();
+    for id in ids {
+        if !ordered.contains(&id) {
+            ordered.push(id);
+        }
+    }
+    if ordered.len() > 120 {
+        return Err("一次最多读取 120 张卡片".into());
+    }
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
+    let database = state.db()?;
+    let placeholders = vec!["?"; ordered.len()].join(", ");
+    let query = format!(
+        "SELECT {CARD_COLUMNS} FROM cards
+         WHERE id IN ({placeholders})
+           AND NOT EXISTS (SELECT 1 FROM card_trash t WHERE t.card_id = cards.id)
+           AND (document_id IS NULL
+             OR NOT EXISTS (SELECT 1 FROM document_trash d WHERE d.document_id = cards.document_id))"
+    );
+    let mut statement = database.prepare(&query).map_err(|error| error.to_string())?;
+    let mut cards = statement
+        .query_map(rusqlite::params_from_iter(ordered.iter()), card_from_row)
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    attach_tags(&database, &mut cards).map_err(|error| error.to_string())?;
+    if !include_images {
+        for card in &mut cards {
+            card.excerpt_image = None;
+        }
+    }
+    let mut by_id: std::collections::HashMap<String, Card> =
+        cards.into_iter().map(|card| (card.id.clone(), card)).collect();
+    Ok(ordered.into_iter().filter_map(|id| by_id.remove(&id)).collect())
+}
+
+pub fn get_card_image(state: &AppState, card_id: String) -> Result<Option<String>, String> {
+    let database = state.db()?;
+    let image: Option<Option<String>> = database
+        .query_row(
+            "SELECT excerpt_image FROM cards WHERE id = ?1",
+            params![card_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    Ok(image.flatten())
+}
+
+/// 只返回两端都在当前窗口内的链接，避免为窗口连线读取整画布链接。
+pub fn list_card_links_for_cards(
+    state: &AppState,
+    ids: Vec<String>,
+) -> Result<Vec<CardLink>, String> {
+    let mut unique: Vec<String> = Vec::new();
+    for id in ids {
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    if unique.is_empty() {
+        return Ok(Vec::new());
+    }
+    if unique.len() > 240 {
+        return Err("一次最多查询 240 张卡片的链接".into());
+    }
+    let database = state.db()?;
+    let placeholders = vec!["?"; unique.len()].join(", ");
+    let query = format!(
+        "SELECT {CARD_LINK_COLUMNS} FROM card_links
+         WHERE source_card_id IN ({placeholders}) AND target_card_id IN ({placeholders})
+         ORDER BY created_at, id"
+    );
+    let mut bound: Vec<&dyn rusqlite::ToSql> = Vec::new();
+    for id in &unique {
+        bound.push(id);
+    }
+    for id in &unique {
+        bound.push(id);
+    }
+    let mut statement = database.prepare(&query).map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(bound), link_from_row)
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
 pub fn update_card_content(
     state: &AppState,
     input: UpdateCardContentInput,
@@ -2199,4 +2354,38 @@ mod tests {
         // 重复清空是幂等的：回收站里的卡片不再计数。
         assert_eq!(clear_mindmap_cards(&state, "delete".into(), None).unwrap(), 0);
     }
+    #[test]
+    fn skeleton_and_window_queries_lighten_large_canvas() {
+        let (_directory, state) = test_state();
+        let parent = create_card(&state, input("父卡：章节一", None)).unwrap();
+        let mut child_input = input("", Some(parent.id.clone()));
+        child_input.excerpt = "子卡摘录".into();
+        child_input.excerpt_image = Some("data:image/png;base64,AAAA".into());
+        child_input.canvas_id = Some("main".into());
+        let child = create_card(&state, child_input).unwrap();
+        create_card_link(&state, child.id.clone(), parent.id.clone()).unwrap();
+
+        let skeleton = list_mindmap_skeleton(&state, "main".into()).unwrap();
+        let parent_row = skeleton.iter().find(|row| row.id == parent.id).unwrap();
+        let child_row = skeleton.iter().find(|row| row.id == child.id).unwrap();
+        assert_eq!(parent_row.title, "父卡：章节一");
+        assert_eq!(parent_row.child_count, 1);
+        assert_eq!(parent_row.inbound_count, 1);
+        assert!(child_row.has_image);
+        assert!(child_row.parent_id.as_deref() == Some(parent.id.as_str()));
+
+        let ordered = list_cards_by_ids(&state, vec![child.id.clone(), parent.id.clone()], false).unwrap();
+        assert_eq!(ordered[0].id, child.id, "保持入参顺序");
+        assert!(ordered[0].excerpt_image.is_none(), "默认不返回图片");
+        let with_image = list_cards_by_ids(&state, vec![child.id.clone()], true).unwrap();
+        assert!(with_image[0].excerpt_image.is_some());
+        assert_eq!(get_card_image(&state, child.id.clone()).unwrap().as_deref(), Some("data:image/png;base64,AAAA"));
+
+        let links = list_card_links_for_cards(&state, vec![parent.id.clone(), child.id.clone()]).unwrap();
+        assert_eq!(links.len(), 1);
+        assert!(list_card_links_for_cards(&state, vec![parent.id.clone()]).unwrap().is_empty());
+        let too_many: Vec<String> = (0..121).map(|i| format!("missing-{i}")).collect();
+        assert!(list_cards_by_ids(&state, too_many, false).is_err());
+    }
+
 }

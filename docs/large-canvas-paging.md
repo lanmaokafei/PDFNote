@@ -1,6 +1,6 @@
 # 大画布分片加载设计（L1，>5000 卡）
 
-> 状态：设计稿（2026-12-16），尚未实现。目标是把脑图从「一次加载整库卡片」改成
+> 状态：设计稿 + 阶段 0/1 已实现（2026-12-16）；阶段 2–4 待做。目标是把脑图从「一次加载整库卡片」改成
 > 「轻量骨架 + 视口窗口取全文」，让 5000+ 张卡的画布仍可打开、缩放、拖拽与编辑。
 
 ## 1. 现状与瓶颈
@@ -202,11 +202,11 @@ interface CanvasState {
 
 | 阶段 | 内容 | 独立可验收 |
 |---|---|---|
-| 0 | `App` 启动去掉无条件 `loadCards()`，改各视图按需加载 | 资料库首屏不加载卡片；现有冒烟通过 |
-| 1 | Rust `list_mindmap_skeleton` / `list_cards_by_ids` / `list_card_links_for_cards` + 单测 | 5000 行查询基准；回收站/文档回收站过滤 |
-| 2 | `canvasStore` + 大画布模式（阈值 800）：骨架/窗口/缓存/拖拽/整理 | `STEP=perf CARD_COUNT=5000` 正常缩放节点 ≤80 |
-| 3 | 低缩放 overview canvas；折叠/回忆/选中边界 | 低缩放 DOM 节点 0；折叠整理仍对齐 |
-| 4 | 清理旧路径、性能回归固化、文档与边界更新 | 全套 73 STEP + 冒烟 |
+| 0 | ✅ `App` 启动去掉无条件 `loadCards()`，改各视图按需加载 | `STEP=startup-no-cards`：资料库 `list_cards` 调用 0 次，进卡片盒后才加载 |
+| 1 | ✅ Rust `list_mindmap_skeleton` / `list_cards_by_ids` / `get_card_image` / `list_card_links_for_cards` + 单测 | `skeleton_and_window_queries_lighten_large_canvas` 通过；未做 5000 行基准 |
+| 2 | ⬜ `canvasStore` + 大画布模式（阈值 800）：骨架/窗口/缓存/拖拽/整理 | `STEP=perf CARD_COUNT=5000` 正常缩放节点 ≤80 |
+| 3 | ⬜ 低缩放 overview canvas；折叠/回忆/选中边界 | 低缩放 DOM 节点 0；折叠整理仍对齐 |
+| 4 | ⬜ 清理旧路径、性能回归固化、文档与边界更新 | 全套 74 STEP + 冒烟 |
 
 ### 涉及文件
 

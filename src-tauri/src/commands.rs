@@ -235,6 +235,39 @@ pub fn list_cards(
     cards::list_cards(&state, limit)
 }
 
+#[tauri::command(async)]
+pub fn list_mindmap_skeleton(
+    state: State<'_, AppState>,
+    canvas_id: String,
+) -> Result<Vec<models::CardSkeleton>, String> {
+    cards::list_mindmap_skeleton(&state, canvas_id)
+}
+
+#[tauri::command(async)]
+pub fn list_cards_by_ids(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    include_images: Option<bool>,
+) -> Result<Vec<models::Card>, String> {
+    cards::list_cards_by_ids(&state, ids, include_images.unwrap_or(false))
+}
+
+#[tauri::command(async)]
+pub fn get_card_image(
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<Option<String>, String> {
+    cards::get_card_image(&state, card_id)
+}
+
+#[tauri::command(async)]
+pub fn list_card_links_for_cards(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<Vec<models::CardLink>, String> {
+    cards::list_card_links_for_cards(&state, ids)
+}
+
 #[tauri::command]
 pub fn list_due_cards(
     state: State<'_, AppState>,

@@ -89,18 +89,15 @@ function App() {
   // 撤销/重做后的轻提示（「已撤销：大纲缩进」）。
   const [actionNotice, setActionNotice] = useState('')
   const { menu, show, close } = useContextMenu()
-  const loadCards = useCardStore((state) => state.loadCards)
-  const cardsById = useCardStore((state) => state.cardsById)
   const desktop = isTauriRuntime()
 
   const refreshStatus = useCallback(async () => {
     try {
       setStatus(await getBootstrapStatus())
-      await loadCards()
     } catch (reason) {
       setFatalError(reason instanceof Error ? reason.message : String(reason))
     }
-  }, [loadCards])
+  }, [])
 
   useEffect(() => {
     void refreshStatus()
@@ -170,7 +167,7 @@ function App() {
         const ids = trashed
         setTrashed([])
         for (const id of ids) await restoreCard(id)
-        await useCardStore.getState().loadCards()
+        await useCardStore.getState().reloadCardsIfLoaded()
         await refreshStatus()
         showActionNotice('已从回收站恢复')
         return
@@ -203,7 +200,7 @@ function App() {
     setTrashed([])
     try {
       for (const id of ids) await restoreCard(id)
-      await useCardStore.getState().loadCards()
+      await useCardStore.getState().reloadCardsIfLoaded()
       await refreshStatus()
       window.dispatchEvent(new CustomEvent('pdfnote:cards-restored', { detail: { ids } }))
     } catch {
@@ -311,7 +308,7 @@ function App() {
     }
   }
 
-  const cardCount = Object.keys(cardsById).length
+  const cardCount = status?.card_count ?? 0
   const documentOpen = activeDocument !== null
   const segments = [
     {

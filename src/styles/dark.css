@@ -1467,3 +1467,68 @@ html[data-theme="dark"] .notebook-selection-bar button {
   color: #d7e4dc;
   background: #26302a;
 }
+
+/* M6 次级面板：手写本编辑器 / 导出选项 / 尺寸控件 */
+html[data-theme="dark"] .notebook-paper,
+html[data-theme="dark"] .notebook-layer-toggle,
+html[data-theme="dark"] .notebook-export-options button {
+  border-color: var(--dk-line);
+  color: var(--dk-text-soft);
+  background: var(--dk-surface);
+}
+
+html[data-theme="dark"] .notebook-paper select {
+  color: var(--dk-text);
+  border-color: var(--dk-line);
+  background: var(--dk-surface-2);
+}
+
+html[data-theme="dark"] .notebook-paper span {
+  color: var(--dk-muted);
+}
+
+html[data-theme="dark"] .notebook-layer-toggle.is-active {
+  border-color: #4d6350;
+  color: #eef5ea;
+  background: #26302a;
+}
+
+html[data-theme="dark"] .notebook-scroll {
+  background: var(--dk-bg);
+}
+
+html[data-theme="dark"] .notebook-layer.is-active {
+  border-color: #4d6350;
+  background: #26302a;
+}
+
+html[data-theme="dark"] .notebook-layer-name {
+  color: var(--dk-text-soft);
+}
+
+html[data-theme="dark"] .notebook-layer > button:not(.notebook-layer-name):hover {
+  color: var(--dk-text);
+  background: #2a342b;
+}
+
+html[data-theme="dark"] .notebook-export-options button:hover:not(:disabled) {
+  border-color: #4d6350;
+  background: #26302a;
+}
+
+html[data-theme="dark"] .notebook-export-options strong {
+  color: var(--dk-text);
+}
+
+html[data-theme="dark"] .ink-size-trigger {
+  border-color: var(--dk-line);
+  color: var(--dk-text-soft);
+  background: var(--dk-surface);
+}
+
+html[data-theme="dark"] .ink-size-trigger:hover,
+html[data-theme="dark"] .ink-size-trigger.is-open {
+  border-color: #4d6350;
+  color: #eef5ea;
+  background: #26302a;
+}

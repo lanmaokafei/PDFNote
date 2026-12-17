@@ -48,4 +48,4 @@ STEP=dark-shots CARD_COUNT=8 BOARD=1 node scripts/mindmap-regression.mjs
 
 `STEP=theme` 断言：默认浅色 → 点按钮变深色且写入偏好 → 外壳背景 `rgb(14,19,16)`、正文变浅 →
 刷新后仍深色 → 切回浅色并写回偏好。
-`STEP=dark-shots` 逐视图截图（资料库 / 卡片盒 / 复习 / 笔记本 / 文档 / 脑图 / 设置），并扫描面积 ≥36×18、亮度 ≥200 的非纸面元素；发现浅色块会输出 `DARK_BRIGHT` 并以非零退出。
+`STEP=dark-shots` 逐视图截图（资料库 / 卡片盒 / 复习 / 笔记本 / 文档 / 脑图 / 设置），并扫描面积 ≥36×18、亮度 ≥200 的非纸面元素；发现浅色块会输出 `DARK_BRIGHT` 并以非零退出。`STEP=dark-dialogs` 补扫全局搜索、右键菜单、备份页、手写本编辑器/图层面板/导出弹窗（0.84.1 清零）。

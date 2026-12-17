@@ -1336,6 +1336,72 @@ if (process.env.STEP === 'perf') {
   process.exit(problems.length ? 1 : 0)
 }
 
+// STEP=dark-dialogs：深色模式次级面板/弹窗亮度审计。
+if (process.env.STEP === 'dark-dialogs') {
+  await page.waitForSelector('.app-shell', { timeout: 15000 })
+  if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== 'dark') {
+    await page.locator('[data-testid="theme-toggle"]').click()
+    await page.waitForTimeout(400)
+  }
+  const auditBright = async (label) => {
+    const items = await page.evaluate(() => {
+      const excluded = '.pdf-page, .notebook-page, .pdf-thumb, .document-cover, canvas, img'
+      const rows = []
+      for (const el of document.querySelectorAll('*')) {
+        if (!(el instanceof HTMLElement) || el.closest(excluded)) continue
+        const rect = el.getBoundingClientRect()
+        if (rect.width < 36 || rect.height < 18 || rect.bottom < 0 || rect.top > innerHeight) continue
+        const css = getComputedStyle(el)
+        if (css.visibility === 'hidden' || css.display === 'none' || Number(css.opacity) < 0.5) continue
+        const match = css.backgroundColor.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/)
+        if (!match) continue
+        const [r, g, b] = [Number(match[1]), Number(match[2]), Number(match[3])]
+        const alpha = match[4] === undefined ? 1 : Number(match[4])
+        if (alpha < 0.5) continue
+        if (0.2126 * r + 0.7152 * g + 0.0722 * b < 200) continue
+        rows.push({ tag: el.tagName.toLowerCase(), cls: (el.className || '').toString().slice(0, 70), bg: css.backgroundColor, w: Math.round(rect.width), h: Math.round(rect.height) })
+      }
+      return rows.slice(0, 20)
+    })
+    if (items.length) console.log('DARK_BRIGHT', label, JSON.stringify(items))
+  }
+
+  await page.locator('[data-testid="global-search-open"]').click()
+  await page.waitForSelector('[data-testid="global-search"]', { timeout: 5000 })
+  await page.waitForTimeout(300)
+  await auditBright('global-search')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(300)
+
+  await page.locator('.document-card').first().click({ button: 'right' })
+  await page.waitForSelector('.context-menu', { timeout: 5000 })
+  await auditBright('context-menu')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(200)
+
+  await page.locator('[aria-label="备份与恢复"]').click()
+  await page.waitForSelector('.backup-workspace', { timeout: 5000 })
+  await page.waitForTimeout(300)
+  await auditBright('backup')
+
+  await page.locator('.app-segment', { hasText: '笔记本' }).click()
+  await page.waitForSelector('.notebook-shelf', { timeout: 10000 })
+  await page.locator('.notebook-primary').click()
+  await page.locator('[data-testid="notebook-title"]').fill('深色弹窗审计')
+  await page.locator('[data-testid="notebook-create"]').click()
+  await page.waitForSelector('.notebook-page', { timeout: 10000 })
+  await page.waitForTimeout(400)
+  await auditBright('notebook-layers')
+  await page.locator('[data-testid="notebook-export-open"]').click()
+  await page.waitForSelector('[data-testid="notebook-export"]', { timeout: 5000 })
+  await page.waitForTimeout(300)
+  await auditBright('notebook-export')
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'dark-dialogs' }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=large-canvas：大画布分片模式不调用 list_cards，只按视口挂窗口节点。
 // 用法：STEP=large-canvas CARD_COUNT=900 node scripts/mindmap-regression.mjs
 if (process.env.STEP === 'large-canvas') {

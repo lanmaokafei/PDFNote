@@ -323,6 +323,11 @@ export async function listMindmapSkeleton(canvasId = 'main'): Promise<CardSkelet
   return invoke('list_mindmap_skeleton', { canvasId })
 }
 
+export async function listCardsByDocument(documentId: string): Promise<Card[]> {
+  if (!isTauriRuntime()) return []
+  return invoke('list_cards_by_document', { documentId })
+}
+
 export async function listCardsByIds(ids: string[], includeImages = false): Promise<Card[]> {
   if (!isTauriRuntime() || ids.length === 0) return []
   return invoke('list_cards_by_ids', { ids, includeImages })

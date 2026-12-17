@@ -328,6 +328,7 @@ await page.addInitScript(({ cards, document, pdfBase64, dense, canvasPref, empty
       return linkState.filter((link) => ids.has(link.source_card_id) && ids.has(link.target_card_id))
     },
     list_cards: () => { window.__listCardsCalls = (window.__listCardsCalls ?? 0) + 1; return cardState },
+    list_cards_by_document: () => { window.__docCardsCalls = (window.__docCardsCalls ?? 0) + 1; return cardState },
     set_card_collapsed: (args) => {
       const card = cardState.find((item) => item.id === args?.id)
       if (card) card.collapsed = Boolean(args?.collapsed)
@@ -1310,12 +1311,18 @@ if (process.env.STEP === 'perf') {
       longTaskTotal: longTasks.reduce((sum, value) => sum + value, 0),
       longTaskMax: longTasks.length ? Math.max(...longTasks) : 0,
       heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+      listCardsCalls: window.__listCardsCalls ?? 0,
+      docCardsCalls: window.__docCardsCalls ?? 0,
       timings: window.__mindmapPerf ?? null,
     }
   })
   // 大图必须依赖视口裁剪：1483 张卡时 DOM 里只该挂视口内的十几个节点。
   if (CARD_COUNT > 200 && metrics.nodes > 80) {
     problems.push(`视口裁剪失效：${CARD_COUNT} 张卡挂载了 ${metrics.nodes} 个节点`)
+  }
+  if (CARD_COUNT > 800) {
+    if (metrics.listCardsCalls !== 0) problems.push(`内嵌文档不应全量 list_cards：${metrics.listCardsCalls}`)
+    if (metrics.docCardsCalls < 1) problems.push('PDF 工作区没有按文档取卡')
   }
   await browser.close()
   console.log(JSON.stringify({

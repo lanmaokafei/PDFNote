@@ -9,7 +9,7 @@
 
 ## 0.79–0.81 批次：下划线、缩略图、FTS5、缩放记忆、表格预览、深色封面、手写本文字层/撤销/页管理、PDF 文本框、单文档备份（已发布）
 
-基线：0.83.0。单测 **365**（48 files）、Rust **169 + 3 ignored**、回归脚本 **75 个 STEP**、schema **v24**。
+基线：0.83.0。单测 **365**（48 files）、Rust **170 + 3 ignored**、回归脚本 **75 个 STEP**、schema **v24**。
 
 | 范围 | 命令 | 结果 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@
 | PDF 缩放记忆 | `STEP=zoom-memory` | 新书 100%；两次放大到 120% 并落盘 `pdfnote.pdf.scale.doc1=1.2`；整页刷新重开仍 120%；点「恢复 100%」再刷新仍 100% |
 | 表格识别预览 | `AI_READY=1 STEP=table-recognize` | 标注右键菜单出现「识别表格」；预览阶段不动卡片；取消不写；「追加到笔记」保留摘录；「替换摘录」写入 Markdown；⌘Z 撤销恢复原摘录、⇧⌘Z 重做 |
 | 单文档备份 | `cargo test --lib document_bundle` | 快照只含目标文档与卡片；其它文档/手写本被裁掉；manifest `scope=document`；合并导入到空库成功；覆盖恢复被拒绝 |
-| 大画布分片（L1 阶段2–3） | `STEP=large-canvas CARD_COUNT=900/5000` | 独立脑图 list_cards=0、骨架=全画布、窗口节点≤80；拖动落盘；整理后窗口仍有节点；缩到 0.287 时 overview canvas=1、节点 DOM=0 |
+| 大画布分片（L1，0.84） | `STEP=large-canvas CARD_COUNT=900/5000`、`STEP=perf CARD_COUNT=900/5000` | 独立脑图 list_cards=0、骨架=全画布、窗口节点≤80；拖动落盘；整理后窗口仍有节点；缩到 0.287 overview canvas=1/节点 DOM=0；内嵌文档 list_cards=0 且 list_cards_by_document>0 |
 | 启动不预加载卡片（L1 阶段0） | `STEP=startup-no-cards` | 资料库首屏 `list_cards` 调用 0 次；进入卡片盒后才加载 |
 | 大画布骨架/窗口查询（L1 阶段1） | `cargo test --lib skeleton_and_window` | 骨架含标题/坐标/子节点数/反链数/有无图片；批量按 id 保序取全文，默认去图；窗口链接只返回两端在窗口内的；>120 拒绝 |
 | 学习上限可配（0.83） | `vitest run src/features/settings/limits.test.ts`、`settings-smoke` | 复习 20–1000、索引 100–5000，越界夹紧；默认 200 / 1200；设置往返 |

@@ -57,6 +57,7 @@ pub fn run() {
             commands::list_cards,
             commands::list_mindmap_skeleton,
             commands::list_cards_by_ids,
+            commands::list_cards_by_document,
             commands::get_card_image,
             commands::list_card_links_for_cards,
             commands::list_due_cards,

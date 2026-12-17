@@ -244,6 +244,14 @@ pub fn list_mindmap_skeleton(
 }
 
 #[tauri::command(async)]
+pub fn list_cards_by_document(
+    state: State<'_, AppState>,
+    document_id: String,
+) -> Result<Vec<models::Card>, String> {
+    cards::list_cards_by_document(&state, document_id)
+}
+
+#[tauri::command(async)]
 pub fn list_cards_by_ids(
     state: State<'_, AppState>,
     ids: Vec<String>,

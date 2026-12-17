@@ -42,6 +42,7 @@ import {
   type ReadingStats,
   type StudyOverview,
   getReadingState,
+  listCardsByDocument,
   removeAnnotation,
   saveRecallNote,
   saveTocJson,
@@ -393,9 +394,22 @@ export function PdfWorkspace({
     if (firstPass && tool !== 'select' && tool !== 'highlight') setTool('highlight')
   }, [firstPass, tool])
 
-  const cardsById = useCardStore((state) => state.cardsById)
-  const createCard = useCardStore((state) => state.createCard)
-  const loadCards = useCardStore((state) => state.loadCards)
+  // PDF 工作区只需要当前文档的卡片：避免打开文档时把整库卡片拉进全局 store。
+  const createCardInStore = useCardStore((state) => state.createCard)
+  const [documentCards, setDocumentCards] = useState<Record<string, Card>>({})
+  const cardsById = documentCards
+  const loadCards = useCallback(async () => {
+    const cards = await listCardsByDocument(document.id)
+    setDocumentCards(Object.fromEntries(cards.map((card) => [card.id, card])))
+  }, [document.id])
+  const createCard = useCallback(async (
+    input: Parameters<typeof createCardInStore>[0],
+    options?: Parameters<typeof createCardInStore>[1],
+  ) => {
+    const card = await createCardInStore(input, options)
+    setDocumentCards((current) => ({ ...current, [card.id]: card }))
+    return card
+  }, [createCardInStore])
   const scrollRef = useRef<HTMLDivElement>(null)
   const pageElementsRef = useRef<Map<number, HTMLElement>>(new Map())
   const renderObserverRef = useRef<IntersectionObserver | null>(null)

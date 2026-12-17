@@ -333,6 +333,26 @@ pub fn list_card_links_for_cards(
         .map_err(|error| error.to_string())
 }
 
+/// PDF 工作区只取当前文档的卡片：避免文档内嵌脑图时把整库 5000 张卡拉进 store。
+pub fn list_cards_by_document(state: &AppState, document_id: String) -> Result<Vec<Card>, String> {
+    let database = state.db()?;
+    let query = format!(
+        "SELECT {CARD_COLUMNS} FROM cards
+         WHERE document_id = ?1
+           AND NOT EXISTS (SELECT 1 FROM card_trash t WHERE t.card_id = cards.id)
+           AND NOT EXISTS (SELECT 1 FROM document_trash d WHERE d.document_id = cards.document_id)
+         ORDER BY created_at DESC, id"
+    );
+    let mut statement = database.prepare(&query).map_err(|error| error.to_string())?;
+    let mut cards = statement
+        .query_map(params![document_id], card_from_row)
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    attach_tags(&database, &mut cards).map_err(|error| error.to_string())?;
+    Ok(cards)
+}
+
 pub fn update_card_content(
     state: &AppState,
     input: UpdateCardContentInput,
@@ -2386,6 +2406,34 @@ mod tests {
         assert!(list_card_links_for_cards(&state, vec![parent.id.clone()]).unwrap().is_empty());
         let too_many: Vec<String> = (0..121).map(|i| format!("missing-{i}")).collect();
         assert!(list_cards_by_ids(&state, too_many, false).is_err());
+    }
+
+    #[test]
+    fn list_cards_by_document_scopes_pdf_workspace() {
+        let (_directory, state) = test_state();
+        let first = create_card(&state, input("文档一卡片", None)).unwrap();
+        let second = create_card(&state, input("文档二卡片", None)).unwrap();
+        {
+            let database = state.db().unwrap();
+            for doc in ["doc-1", "doc-2"] {
+                database.execute(
+                    "INSERT INTO documents (id, title, stored_path, content_hash, created_at, updated_at)
+                     VALUES (?1, ?2, '/tmp/none.pdf', ?3, 'now', 'now')",
+                    params![doc, doc, format!("hash-{doc}")],
+                ).unwrap();
+            }
+            database.execute(
+                "UPDATE cards SET document_id = 'doc-1', page = 1, bbox_x = 0, bbox_y = 0, bbox_width = 0.1, bbox_height = 0.1 WHERE id = ?1",
+                params![first.id],
+            ).unwrap();
+            database.execute(
+                "UPDATE cards SET document_id = 'doc-2', page = 1, bbox_x = 0, bbox_y = 0, bbox_width = 0.1, bbox_height = 0.1 WHERE id = ?1",
+                params![second.id],
+            ).unwrap();
+        }
+        let rows = list_cards_by_document(&state, "doc-1".into()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, first.id);
     }
 
 }

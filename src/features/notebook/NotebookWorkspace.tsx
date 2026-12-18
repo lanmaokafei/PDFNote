@@ -381,6 +381,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
   const [pages, setPages] = useState(Math.max(1, notebook.page_count || INITIAL_PAGES))
   const [currentPage, setCurrentPage] = useState(1)
   const [confirmPageDelete, setConfirmPageDelete] = useState(false)
+  const [confirmPageClear, setConfirmPageClear] = useState(false)
   const [dragLayerId, setDragLayerId] = useState<string | null>(null)
   const [layersOpen, setLayersOpen] = useState(true)
   const [error, setError] = useState('')
@@ -690,7 +691,7 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
     }
   }, [inks, layers, notebook.id])
 
-  const eraseStrokes = useCallback(async (ids: string[]) => {
+  const eraseStrokes = useCallback(async (ids: string[], label = '擦除手写本笔迹') => {
     if (!ids.length) return
     const unique = [...new Set(ids)]
     const targets = inks.filter((ink) => unique.includes(ink.id))
@@ -702,11 +703,12 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       if (targets.length > 0) {
         let recreated: typeof targets = []
         pushUndo({
-          label: '擦除手写本笔迹',
+          label,
           undo: async () => {
             recreated = []
             for (const ink of targets) {
               const again = await createNotebookInk({
+                id: ink.id,
                 notebook_id: ink.notebook_id,
                 page: ink.page,
                 layer_id: ink.layer_id,
@@ -729,6 +731,14 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
       setError(`擦除失败：${errorMessage(reason)}`)
     }
   }, [inks])
+
+  async function clearCurrentPage() {
+    const page = currentPage
+    const ids = inks.filter((ink) => ink.page === page).map((ink) => ink.id)
+    setConfirmPageClear(false)
+    if (!ids.length) return
+    await eraseStrokes(ids, '清空当前页笔迹')
+  }
 
   /** 滚动位置最靠上的那一页就是「当前页」。 */
   function currentVisiblePage(): number {
@@ -1282,7 +1292,12 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
           <span data-testid="notebook-page-indicator">第 {currentPage} / {pages} 页</span>
           <button type="button" onClick={() => scrollToPage(Math.min(pages, currentPage + 1))} disabled={currentPage >= pages} title="下一页">›</button>
           <button type="button" data-testid="notebook-page-insert" onClick={() => void insertPage()} title="在当前页后插入一页">插页</button>
+          <button type="button" data-testid="notebook-page-clear" onClick={() => {
+            setConfirmPageDelete(false)
+            setConfirmPageClear(true)
+          }} disabled={!inks.some((ink) => ink.page === currentPage)} title="清空当前页的墨迹（可撤销）">清空页</button>
           <button type="button" data-testid="notebook-page-delete" onClick={() => {
+            setConfirmPageClear(false)
             if (pages <= 1) setError('至少保留一页')
             else setConfirmPageDelete(true)
           }} disabled={pages <= 1} title="删除当前页">删页</button>
@@ -1302,6 +1317,13 @@ function NotebookEditor({ notebook, onBack, onNotebookUpdated }: NotebookEditorP
           <span>删除第 {currentPage} 页及其 {inks.filter((ink) => ink.page === currentPage).length} 笔？</span>
           <button type="button" className="is-danger" data-testid="notebook-page-delete-confirm" onClick={() => void deletePage()}>删除</button>
           <button type="button" onClick={() => setConfirmPageDelete(false)}>取消</button>
+        </div>
+      )}
+      {confirmPageClear && (
+        <div className="notebook-page-confirm" role="alertdialog" data-testid="notebook-page-clear-confirm">
+          <span>清空第 {currentPage} 页的 {inks.filter((ink) => ink.page === currentPage).length} 笔？页面与图层保留。</span>
+          <button type="button" className="is-danger" data-testid="notebook-page-clear-confirm-btn" onClick={() => void clearCurrentPage()}>清空</button>
+          <button type="button" onClick={() => setConfirmPageClear(false)}>取消</button>
         </div>
       )}
     </div>
@@ -1380,6 +1402,38 @@ function InkPage({
 
   const canDraw = Boolean(activeLayer && activeLayer.visible && !activeLayer.locked)
   const shown = inks.filter((ink) => visibleLayerIds.has(ink.layer_id) && !erased.has(ink.id))
+
+  // 笔迹被删除（擦除 / 清空页 / 撤销）后，清掉已不存在的选中项。
+  useEffect(() => {
+    setSelectedIds((current) => {
+      if (current.size === 0) return current
+      const alive = new Set(shown.map((ink) => ink.id))
+      const next = new Set([...current].filter((id) => alive.has(id)))
+      return next.size === current.size ? current : next
+    })
+  }, [shown])
+
+  // 套索选中后按 Delete / Backspace 删除选中笔迹（可撤销）。
+  useEffect(() => {
+    if (tool !== 'select' || selectedIds.size === 0) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Delete' && event.key !== 'Backspace') return
+      const target = event.target as HTMLElement | null
+      if (target && (
+        target.tagName === 'INPUT'
+        || target.tagName === 'TEXTAREA'
+        || target.tagName === 'SELECT'
+        || target.isContentEditable
+      )) return
+      event.preventDefault()
+      const ids = [...selectedIds]
+      setSelectedIds(new Set())
+      void onErase(ids)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onErase, selectedIds, tool])
+
 
   const candidates = useMemo<InkHitCandidate[]>(() => shown.map((ink) => ({
     id: ink.id,
@@ -1636,6 +1690,18 @@ function InkPage({
               <option key={layer.id} value={layer.id}>{layer.name}</option>
             ))}
           </select>
+          <button
+            type="button"
+            className="is-danger"
+            data-testid="notebook-selection-delete"
+            onClick={() => {
+              const ids = [...selectedIds]
+              setSelectedIds(new Set())
+              void onErase(ids)
+            }}
+          >
+            删除
+          </button>
           <button type="button" onClick={() => setSelectedIds(new Set())}>取消</button>
         </div>
       )}

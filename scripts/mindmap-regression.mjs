@@ -4955,6 +4955,94 @@ if (process.env.STEP === 'search') {
 }
 
 // STEP=notebook：手写本创建、无限页、多图层、隐藏、橡皮、纸样切换、删除。
+// STEP=notebook-clear：套索删除选中、Delete 键删除、清空当前页与撤销（保留原 id）。
+if (process.env.STEP === 'notebook-clear') {
+  await page.locator('.app-segment', { hasText: '笔记本' }).click()
+  await page.waitForSelector('.notebook-shelf', { timeout: 10000 })
+  await page.locator('.notebook-primary').click()
+  await page.locator('[data-testid="notebook-title"]').fill('清空页回归')
+  await page.locator('[data-testid="notebook-create"]').click()
+  await page.waitForSelector('.notebook-page', { timeout: 10000 })
+  await page.waitForTimeout(400)
+  const box = await page.locator('.notebook-page').first().boundingBox()
+  if (!box) problems.push('没有笔记本页面')
+  else {
+    const draw = async (fx, fy) => {
+      const x = box.x + box.width * fx
+      const y = box.y + box.height * fy
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      for (let step = 1; step <= 6; step += 1) await page.mouse.move(x + step * 10, y, { steps: 1 })
+      await page.mouse.up()
+      await page.waitForTimeout(350)
+    }
+    await draw(0.22, 0.22)
+    await draw(0.62, 0.22)
+  }
+  const state = () => page.evaluate(() => ({
+    count: window.__notebookInkState?.length ?? 0,
+    ids: (window.__notebookInkState ?? []).map((ink) => ink.id).sort(),
+  }))
+  let current = await state()
+  if (current.count !== 2) problems.push(`初始笔迹数不对：${current.count}`)
+  const originalIds = current.ids
+
+  await page.locator('[data-testid="notebook-select"]').click()
+  await page.mouse.move(box.x + box.width * 0.15, box.y + box.height * 0.16)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.3, { steps: 6 })
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  if ((await page.locator('.notebook-ink-surface path.is-selected').count()) !== 1) problems.push('套索未选中 1 笔')
+  await page.keyboard.press('Delete')
+  await page.waitForTimeout(500)
+  current = await state()
+  if (current.count !== 1) problems.push(`Delete 后笔迹数不对：${current.count}`)
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(500)
+  current = await state()
+  if (JSON.stringify(current.ids) !== JSON.stringify(originalIds)) {
+    problems.push(`撤销删除未按原 id 恢复：${JSON.stringify(current.ids)} vs ${JSON.stringify(originalIds)}`)
+  }
+
+  await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.16)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.3, { steps: 6 })
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  await page.locator('[data-testid="notebook-selection-delete"]').click()
+  await page.waitForTimeout(500)
+  current = await state()
+  if (current.count !== 1) problems.push(`删除选中后笔迹数不对：${current.count}`)
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(500)
+  current = await state()
+  if (JSON.stringify(current.ids) !== JSON.stringify(originalIds)) {
+    problems.push(`撤销删除选中未恢复：${JSON.stringify(current.ids)}`)
+  }
+
+  await page.locator('[data-testid="notebook-page-clear"]').click()
+  await page.waitForSelector('[data-testid="notebook-page-clear-confirm"]', { timeout: 3000 })
+  await page.locator('[data-testid="notebook-page-clear-confirm-btn"]').click()
+  await page.waitForTimeout(600)
+  current = await state()
+  if (current.count !== 0) problems.push(`清空页后仍有笔迹：${current.count}`)
+  await page.locator('[data-testid="notebook-undo"]').click()
+  await page.waitForTimeout(600)
+  current = await state()
+  if (JSON.stringify(current.ids) !== JSON.stringify(originalIds)) {
+    problems.push(`撤销清空页未恢复原 id：${JSON.stringify(current.ids)}`)
+  }
+  await page.locator('[data-testid="notebook-redo"]').click()
+  await page.waitForTimeout(600)
+  current = await state()
+  if (current.count !== 0) problems.push(`重做清空页后仍有笔迹：${current.count}`)
+
+  await browser.close()
+  console.log(JSON.stringify({ problems, step: 'notebook-clear', originalIds, current }, null, 2))
+  process.exit(problems.length ? 1 : 0)
+}
+
 // STEP=notebook-lasso：套索框选与整组移动。
 if (process.env.STEP === 'notebook-lasso') {
   await page.locator('.app-segment', { hasText: '笔记本' }).click()
